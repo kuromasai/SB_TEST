@@ -72,6 +72,12 @@ il faut être root, avec ClamAV, YARA-X et PyQt5. Il ne touche ni à la station 
 `SB_SOURCE=<dossier d'une ancienne version>` lance les mêmes tests sur un autre code, pour
 vérifier qu'un test échoue bien sans la correction.
 
+## Test automatique de l'envoi au dashboard
+
+`python3 file_test_sb/test_envoi.py` vérifie la file d'envoi face à un faux dashboard : un scan qui
+échoue toujours ne bloque pas les autres, n'est jamais perdu et est signalé ; un dashboard
+injoignable ne fait rien perdre. Linux, sans être root, sans ClamAV. `SB_SOURCE` fonctionne aussi.
+
 ## Limites
 
 - Les deux `.doc` à macro sont des **faux documents** : du code VBA en texte brut, qu'olevba

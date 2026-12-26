@@ -33,6 +33,8 @@ YARA_LINKS = f"{LOGS}/yara_liens"
 SPOOL = f"{BASE}/spool"
 SPOOL_PENDING = f"{SPOOL}/pending"
 SPOOL_REJECTED = f"{SPOOL}/rejected"
+# Échecs répétés d'un même scan, tenus par sync_dashboard.py
+SPOOL_FAILURES = f"{SPOOL}/echecs.json"
 # Hors de /opt/station-blanche : survit aux réinstallations (rsync --delete)
 DASHBOARD_CONF = "/etc/station-blanche/dashboard.conf"
 # Version du format des envois, vérifiée par le dashboard

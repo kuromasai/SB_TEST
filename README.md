@@ -241,6 +241,10 @@ macro lancée à l'ouverture, courante dans les classeurs métier du CHU) sont a
   au plus récent.
 - Un scan n'est retiré du spool **qu'après l'accusé de réception** du dashboard. Un envoi
   refusé comme invalide est déplacé dans `spool/rejected/` et signalé dans le dashboard.
+- Un scan en échec répété (erreur 500, connexion coupée) alors que le dashboard répond au
+  signal de vie **ne bloque pas les autres** : après 3 échecs, les scans suivants passent
+  devant. Il reste dans `spool/pending/`, est réessayé en dernier à chaque passage et est
+  signalé dans la page Stations. Si le dashboard est injoignable, tout attend, sans rien compter.
 - API : `POST /api/v1/heartbeat` et `POST /api/v1/scans`, en-tête
   `Authorization: Bearer <jeton>`, format versionné (`PAYLOAD_FORMAT`).
 - Configuration : `/etc/station-blanche/dashboard.conf` (hors de `/opt`, conservée lors
@@ -378,7 +382,7 @@ Sur la station (Debian 13), récupérer d'abord le certificat du dashboard. La s
 de serveur SSH : c'est elle qui va le chercher sur le port 8443.
 
 ```bash
-openssl s_client -connect <IP du dashboard>:8443 </dev/null 2>/dev/null | openssl x509 > ~/dashboard.crt
+openssl s_client -showcerts -connect <IP du dashboard>:8443 </dev/null 2>/dev/null | awk '/BEGIN CERT/{c=""; d=1} d{c=c $0 "\n"} /END CERT/{d=0} END{printf "%s", c}' > ~/dashboard.crt
 ```
 
 **Vérifier l'empreinte** : les deux commandes suivantes doivent afficher la même ligne
@@ -444,6 +448,7 @@ inoffensive (chaîne EICAR et leurres) avec les résultats attendus pour chaque 
 | Mettre à jour les signatures ClamAV et les règles YARA | `sudo bash /opt/station-blanche/update_signatures.sh` |
 | Mettre à jour le code de la station | pousser sur ce dépôt, puis relancer `install_station_blanche.sh` (quarantaine, rapports, logs et spool sont conservés) |
 | Mettre à jour le dashboard | recopier le contenu du dossier sur le serveur (`scp -r .\dashboard\* <utilisateur>@<IP du serveur>:~/dashboard/`) et relancer `install_dashboard.sh` |
+| Changer l'adresse IP du dashboard | relancer `sudo ./install_dashboard.sh <nouvelle IP>` sur le serveur, puis suivre les commandes affichées pour chaque station (certificat et jeton inchangés) |
 | Journal d'envoi de la station | `journalctl -u station-blanche-sync` |
 | Journal du dashboard | `journalctl -u sb-dashboard -f` |
 | Créer une station en ligne de commande | `sudo -u sbdash SBDASH_CONFIG=/etc/sb-dashboard/config.ini python3 /opt/sb-dashboard/manage.py add-station SB_RH` |
@@ -459,7 +464,9 @@ YARA > 30 jours), qui n'a pas donné signe de vie depuis 24 h (« en retard ») 
 |---|---|
 | `sync_dashboard.py --test` : « dashboard injoignable » | Réseau ou pare-feu (sortie de la station, entrée 8443 sur le serveur) |
 | « jeton refusé » | Jeton mal copié dans `dashboard.conf`, ou régénéré entre-temps dans le dashboard |
-| « certificate verify failed » | Mauvais certificat, ou dashboard installé avec une autre IP |
+| « certificate verify failed » | Mauvais certificat, ou dashboard installé avec une autre IP (relancer `install_dashboard.sh` avec l'adresse utilisée) |
+| « envoi(s) en échec » dans la page Stations | Le dashboard n'arrive pas à enregistrer ce scan : cause dans `journalctl -u sb-dashboard` sur le serveur |
+| « Date incohérente » sur un scan | Horloge de la station fausse au moment du scan : la corriger (client NTP recommandé) |
 | `~/dashboard.crt` vide après `openssl s_client` | La station ne joint pas le dashboard sur 8443 |
 | Le navigateur affiche un avertissement de sécurité | Certificat du dashboard non importé dans les autorités racines du poste Windows |
 | « Station Blanche est déjà ouverte » | Une autre fenêtre est ouverte (éventuellement réduite) |
