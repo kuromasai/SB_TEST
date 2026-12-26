@@ -53,6 +53,13 @@ Points à contrôler en plus des verdicts :
 - la section « Fichiers non analysés » liste les archives chiffrées, l'archive corrompue
   et les fichiers spéciaux.
 
+## Test automatique des faux « PROPRE »
+
+`python3 file_test_sb/test_faux_propre.py` vérifie qu'un fichier non analysé par ClamAV ne
+finit jamais PROPRE : ClamAV interrompu, dossiers très profonds, noms de fichiers piégés,
+réponse manquante. Il se lance sur une machine avec ClamAV et PyQt5 (la station par exemple),
+dure quelques secondes et ne touche ni à la station ni à une clé.
+
 ## Limites
 
 - Les deux `.doc` à macro sont des **faux documents** : du code VBA en texte brut, qu'olevba

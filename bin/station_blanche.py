@@ -27,7 +27,7 @@ from PyQt5.QtGui import QTextCursor, QPixmap
 from PyQt5.QtWebEngineWidgets import QWebEngineView, QWebEngineSettings
 
 from common import (
-    BIN, LOGS, REPORTS, MOUNT, YARA_RULES, LOGO_PATH, CLAMAV_MAX_AGE_DAYS,
+    BIN, LOGS, REPORTS, MOUNT, YARA_RULES, LOGO_PATH, CLAMAV_FILES, CLAMAV_MAX_AGE_DAYS,
     CHU_BLUE_DARK, CHU_BLUE_LIGHT, CHU_GRAY, CHU_BG, CHU_SURFACE, CHU_BORDER, CHU_TEXT,
     STATUS_GREEN, STATUS_ORANGE, STATUS_RED,
     load_json, write_json, clamav_db_info, age_days,
@@ -352,12 +352,15 @@ class ScanWorker(QThread):
         if self._cancelled:
             raise ScanCancelled()
 
-    def run_cmd(self, cmd, timeout, stdout_path=None, max_err_lines=50, quiet_on_success=False):
+    def run_cmd(self, cmd, timeout, stdout_path=None, max_err_lines=50, quiet_on_success=False,
+                hide_suffix=None):
         """Lance `cmd`, affiche sa sortie dans le log et renvoie le code retour.
         Si `stdout_path` est donné, stdout y est aussi écrit et stderr est
         gardé à part (affiché à la fin, tronqué à `max_err_lines` lignes).
         Avec `quiet_on_success`, stderr n'est affiché qu'en cas d'échec ; en cas
-        de succès, seul le nombre d'avertissements est indiqué."""
+        de succès, seul le nombre d'avertissements est indiqué.
+        Les lignes finissant par `hide_suffix` sont écrites dans `stdout_path`
+        sans être affichées."""
         self._check_cancel()
         err_file = tempfile.TemporaryFile() if stdout_path else None
         proc = subprocess.Popen(
@@ -384,7 +387,8 @@ class ScanWorker(QThread):
             for line in proc.stdout:
                 line = line.rstrip()
                 if line:
-                    self.emit_log(line)
+                    if not (hide_suffix and line.endswith(hide_suffix)):
+                        self.emit_log(line)
                     if out:
                         out.write(line + "\n")
             proc.wait()
@@ -477,7 +481,7 @@ class ScanWorker(QThread):
         os.makedirs(REPORTS, exist_ok=True)
 
         # Nettoyage logs précédents
-        for pattern in ("*.json", "*.log", "*.exitcode", "*.ndjson"):
+        for pattern in ("*.json", "*.log", "*.exitcode", "*.ndjson", "*.txt"):
             for f in glob.glob(f"{LOGS}/{pattern}"):
                 os.remove(f)
 
@@ -566,23 +570,30 @@ class ScanWorker(QThread):
         self.run_python_step("Inventaire", "list_files.py")
 
         # Étape : ClamAV
+        # ClamAV reçoit la liste des fichiers de l'inventaire et répond pour chacun.
+        # Sa sortie sert de journal : clamscan n'écrit pas les fichiers « OK » dans --log.
         self.step_signal.emit(STEP_IDX["ClamAV"])
-        if self._clamd_usable():
+        use_clamd = self._clamd_usable()
+        if use_clamd:
             # clamd garde les signatures en mémoire : pas de rechargement à chaque scan.
             # --fdpass : clamd (utilisateur clamav) lit les fichiers via nos descripteurs.
             engine = "clamdscan (démon clamd)"
-            cmd = ["clamdscan", "--fdpass", "--stdout", f"--log={LOGS}/clamav.log", MOUNT]
+            cmd = ["clamdscan", "--fdpass", "--stdout", f"--file-list={CLAMAV_FILES}"]
         else:
             engine = "clamscan"
-            cmd = ["clamscan", "-r", "--stdout",
+            cmd = ["clamscan", "--stdout",
                    "--alert-exceeds-max=yes", "--alert-encrypted=yes",
-                   f"--log={LOGS}/clamav.log", MOUNT]
+                   f"--file-list={CLAMAV_FILES}"]
         self.scan_info["clamav_engine"] = engine
         self._write_scan_info()
         self.emit_log(f"[+] Scan ClamAV en cours ({engine})...")
-        clam_exit = self.run_cmd(cmd, CLAMAV_TIMEOUT)
+        clam_exit = self.run_cmd(cmd, CLAMAV_TIMEOUT, stdout_path=f"{LOGS}/clamav.log",
+                                 hide_suffix=": OK" if use_clamd else None)
         with open(f"{LOGS}/clamav.exitcode", "w") as f:
             f.write(str(clam_exit))
+        if clam_exit not in (0, 1, 2):
+            # Négatif = tué par un signal (ex. mémoire insuffisante)
+            raise StepError(f"ClamAV s'est arrêté avant la fin (code {clam_exit}).")
         if clam_exit == 2:
             # Code 2 = au moins une erreur. Si le scan est allé au bout (résumé
             # présent), ce sont des erreurs par fichier : parse_clamav.py les
@@ -594,6 +605,9 @@ class ScanWorker(QThread):
                 completed = False
             if not completed:
                 raise StepError("ClamAV a rencontré une erreur (code 2).")
+            # clamdscan écrit son résumé même si le démon s'est arrêté en route
+            if use_clamd and not self._clamd_usable():
+                raise StepError("Le démon ClamAV (clamd) s'est arrêté pendant l'analyse.")
             self.emit_log("[!] ClamAV n'a pas pu lire certains fichiers — ils seront marqués suspects", "warn")
 
         # Étape : Vérification archives (mot de passe / chiffrement)

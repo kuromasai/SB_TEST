@@ -20,6 +20,8 @@ REPORTS = f"{BASE}/reports"
 QUARANTINE = f"{BASE}/quarantine"
 YARA_RULES = f"{BASE}/yara_rules"
 LOGO_PATH = f"{BASE}/icon/chu_rouen_logo.png"
+# Liste des fichiers à donner à ClamAV, écrite par list_files.py
+CLAMAV_FILES = f"{LOGS}/clamav_files.txt"
 
 # Envoi au dashboard : les scans attendent dans spool/pending/ jusqu'à ce que
 # le dashboard en accuse réception (renvoi automatique s'il est injoignable).

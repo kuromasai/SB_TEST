@@ -7,12 +7,16 @@ Règle :
 - sinon, l'un des cas suivants -> SUSPICIOUS :
   * ClamAV : détection heuristique (Heuristics.*, présomption et non malware
     identifié : contenu chiffré, limite dépassée, PDF obfusqué…) ou erreur de lecture ;
+  * aucune réponse de ClamAV pour ce fichier (jamais « OK » par défaut) ;
   * correspondance YARA, flag document, flag archive ;
   * fichier spécial ou illisible (special.json).
 - sinon -> CLEAN
 
 Les flags de INFO_FLAGS (ex. MACRO_AUTOEXEC) sont conservés pour le rapport
 mais n'influent pas sur le verdict.
+
+Une détection sur un chemin absent de l'inventaire est gardée elle aussi : elle
+ne doit pas disparaître parce que la jointure a échoué.
 """
 from common import INFO_FLAGS, load_json, write_json
 
@@ -24,6 +28,9 @@ docs = load_json("docs.json", {})
 archives = load_json("archives.json", {})
 special = load_json("special.json", {})
 
+# Fichier pour lequel ClamAV n'a donné aucune réponse
+NOT_SCANNED = "ERREUR:non analysé par ClamAV"
+
 
 def clam_level(result):
     if result == "OK":
@@ -33,9 +40,13 @@ def clam_level(result):
     return "INFECTED"
 
 
+inventory = set(files)
+unknown = [p for p in dict.fromkeys([*clamav, *yara])
+           if p not in inventory and (clamav.get(p, "OK") != "OK" or yara.get(p))]
+
 results = {}
-for filepath in files:
-    clam = clamav.get(filepath, "OK")
+for filepath in files + unknown:
+    clam = clamav.get(filepath, NOT_SCANNED)
     yar = yara.get(filepath, [])
     doc_flags = docs.get(filepath, [])
     archive_flags = archives.get(filepath, [])

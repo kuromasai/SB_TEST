@@ -173,8 +173,8 @@ par leur **chemin relatif à `mount/`**, qui sert de clé de jointure.
 
 | # | Étape | Outil / script | Sortie |
 |:---:|---|---|---|
-| 1 | Inventaire | `list_files.py` | `files.json`, `hashes.json` (SHA-256), `special.json` (liens symboliques, FIFO, fichiers illisibles : jamais ouverts) |
-| 2 | ClamAV | `clamdscan --fdpass` si le démon répond, sinon `clamscan -r` (alertes fichiers trop gros et chiffrés activées) | `clamav.log`, `clamav.exitcode` |
+| 1 | Inventaire | `list_files.py` | `files.json`, `hashes.json` (SHA-256), `special.json` (liens symboliques, FIFO, fichiers illisibles : jamais ouverts), `clamav_files.txt` (liste pour ClamAV) |
+| 2 | ClamAV | `clamdscan --fdpass` si le démon répond, sinon `clamscan` (alertes fichiers trop gros et chiffrés activées), sur la liste des fichiers de l'inventaire : une réponse est exigée pour chacun | `clamav.log`, `clamav.exitcode` |
 | 3 | Vérif. archives | `scan_archives.py` (zip, 7z, rar : archives protégées, corrompues, non analysables) | `archives.json` |
 | 4 | YARA-X | `yr scan --recursive --compiled-rules` (règles compilées et mises en cache) | `yara.ndjson`, `yara.exitcode` |
 | 5 | Analyse documents | `scan_docs.py` : oletools / mraptor (Office), rtfobj (RTF), mots-clés PDF, exécutables déguisés | `docs.json` |
@@ -204,7 +204,7 @@ règles ne changent pas ; le premier scan est donc plus long que les suivants.
 | Condition | Verdict |
 |---|:---:|
 | Détection ClamAV par signature | 🔴 `INFECTED` |
-| Détection ClamAV `Heuristics.*` ou erreur d'analyse (`ERREUR:*`) | 🟠 `SUSPICIOUS` |
+| Détection ClamAV `Heuristics.*`, erreur d'analyse ou aucune réponse de ClamAV (`ERREUR:*`) | 🟠 `SUSPICIOUS` |
 | Correspondance YARA, flag document, archive ou fichier spécial | 🟠 `SUSPICIOUS` |
 | Aucun des cas ci-dessus | 🟢 `CLEAN` |
 

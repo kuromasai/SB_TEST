@@ -7,14 +7,24 @@ périphériques et sockets ne sont jamais ouverts (un FIFO bloquerait le scan,
 un lien vers /dev/zero ne finirait jamais, un lien vers un fichier de l'hôte
 le ferait copier en quarantaine) : ils sont inventoriés et signalés dans
 special.json, au format des détecteurs { "chemin/relatif": ["FLAG"] }.
+
+Écrit aussi clamav_files.txt, la liste donnée à ClamAV (--file-list). ClamAV
+répond alors pour chaque fichier, et n'est plus limité à 15 niveaux de dossiers
+comme lorsqu'il parcourt la clé lui-même.
 """
 import hashlib
 import os
 import stat
 
-from common import MOUNT, rel_path, write_json
+from common import CLAMAV_FILES, MOUNT, rel_path, write_json
+
+# ClamAV lit sa liste ligne par ligne et coupe les lignes à 1023 octets. Les
+# chemins qu'il ne pourrait pas lire correctement n'y sont pas mis : sans
+# réponse de ClamAV, correlate.py les marque suspects.
+CLAMAV_MAX_PATH = 1000
 
 files = []
+clamav_paths = []
 hashes = {}
 special = {}
 
@@ -66,6 +76,9 @@ for root, dirnames, filenames in os.walk(MOUNT, onerror=on_walk_error):
             continue
 
         files.append(relative)
+        if not ("\n" in full_path or "\r" in full_path
+                or len(os.fsencode(full_path)) > CLAMAV_MAX_PATH):
+            clamav_paths.append(full_path)
         sha256 = hashlib.sha256()
         try:
             with open(full_path, "rb") as f:
@@ -79,6 +92,8 @@ for root, dirnames, filenames in os.walk(MOUNT, onerror=on_walk_error):
 write_json("files.json", files)
 write_json("hashes.json", hashes)
 write_json("special.json", special)
+with open(CLAMAV_FILES, "w", newline="\n") as f:
+    f.writelines(path + "\n" for path in clamav_paths)
 
 print(f"[+] {len(files)} fichier(s) inventorié(s) et hashé(s)")
 if special:
