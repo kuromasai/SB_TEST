@@ -319,7 +319,7 @@ station), **puis la station**.
 | Système | **Debian 13** uniquement | Ubuntu 22.04+ (dont 26.04) ou Debian 12/13 |
 | Matériel | Écran, ports USB, environnement graphique | Serveur ou VM, IP fixe recommandée |
 | Compte | root (sudo) + un compte utilisateur existant pour l'opérateur | root (sudo) |
-| Réseau à l'installation | Accès Internet (GitHub, ClamAV, rustup, apt) | Accès aux dépôts apt |
+| Réseau à l'installation | Accès Internet (GitHub, ClamAV, rustup, apt) | Accès aux dépôts apt et à GitHub |
 | Réseau en production | Sortie vers `<IP dashboard>:8443` | Entrée sur 8443/tcp, sortie vers le relais SMTP |
 
 > [!WARNING]
@@ -329,18 +329,12 @@ station), **puis la station**.
 
 ### Étape 1 : installer le dashboard
 
-Depuis PowerShell sur le poste d'administration, copier le dossier `dashboard/` sur le
-serveur :
-
-```powershell
-scp -r .\dashboard <utilisateur>@<IP du serveur>:~/
-```
-
-Puis, sur le serveur :
+Le code du dashboard est dans un dépôt GitHub privé, séparé de celui-ci. Le cloner sur le
+serveur dans `~/sb-dashboard`, avec une clé de déploiement en lecture seule (commandes dans le
+README du dashboard, partie 1), puis :
 
 ```bash
-cd ~/dashboard
-chmod +x install_dashboard.sh
+cd ~/sb-dashboard
 sudo ./install_dashboard.sh <IP du serveur>      # ex. 192.168.146.133
 sudo ufw allow 8443/tcp                          # si le pare-feu ufw est actif
 ```
@@ -447,7 +441,7 @@ inoffensive (chaîne EICAR et leurres) avec les résultats attendus pour chaque 
 |---|---|
 | Mettre à jour les signatures ClamAV et les règles YARA | `sudo bash /opt/station-blanche/update_signatures.sh` |
 | Mettre à jour le code de la station | pousser sur ce dépôt, puis relancer `install_station_blanche.sh` (quarantaine, rapports, logs et spool sont conservés) |
-| Mettre à jour le dashboard | recopier le contenu du dossier sur le serveur (`scp -r .\dashboard\* <utilisateur>@<IP du serveur>:~/dashboard/`) et relancer `install_dashboard.sh` |
+| Mettre à jour le dashboard | sur le serveur : `cd ~/sb-dashboard && git pull && sudo ./install_dashboard.sh` |
 | Changer l'adresse IP du dashboard | relancer `sudo ./install_dashboard.sh <nouvelle IP>` sur le serveur, puis suivre les commandes affichées pour chaque station (certificat et jeton inchangés) |
 | Journal d'envoi de la station | `journalctl -u station-blanche-sync` |
 | Journal du dashboard | `journalctl -u sb-dashboard -f` |
