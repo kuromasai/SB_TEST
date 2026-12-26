@@ -425,7 +425,7 @@ inoffensive (chaîne EICAR et leurres) avec les résultats attendus pour chaque 
 |---|---|
 | Mettre à jour les signatures ClamAV et les règles YARA | `sudo bash /opt/station-blanche/update_signatures.sh` |
 | Mettre à jour le code de la station | pousser sur ce dépôt, puis relancer `install_station_blanche.sh` (quarantaine, rapports, logs et spool sont conservés) |
-| Mettre à jour le dashboard | recopier `dashboard/` sur le serveur et relancer `install_dashboard.sh` |
+| Mettre à jour le dashboard | recopier le contenu du dossier sur le serveur (`scp -r .\dashboard\* <utilisateur>@<IP du serveur>:~/dashboard/`) et relancer `install_dashboard.sh` |
 | Journal d'envoi de la station | `journalctl -u station-blanche-sync` |
 | Journal du dashboard | `journalctl -u sb-dashboard -f` |
 | Créer une station en ligne de commande | `sudo -u sbdash SBDASH_CONFIG=/etc/sb-dashboard/config.ini python3 /opt/sb-dashboard/manage.py add-station SB_RH` |
