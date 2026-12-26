@@ -11,7 +11,8 @@ Usage :
 
     --sans-eicar    n'écrit pas les fichiers EICAR (sinon Windows Defender
                     les supprime aussitôt sur un poste Windows)
-    --gros-fichier  ajoute un fichier de 150 Mo (dépasse la limite ClamAV)
+    --gros-fichier  ajoute un fichier de 150 Mo (analysé normalement) et un de
+                    501 Mo (dépasse la limite de 500 Mo donnée à ClamAV)
 
 Pour tester une clé USB : la brancher sur une machine Linux, puis
     python3 generer_fichiers_test.py /media/<utilisateur>/<CLE>
@@ -245,12 +246,11 @@ def generate(base, with_eicar, big_file):
     write(base, "suspect/facture.pdf", mz_bytes())   # exécutable déguisé en PDF
 
     if big_file:
-        path = os.path.join(base, "suspect/gros_fichier.bin")
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as f:
-            for _ in range(150):
-                f.write(os.urandom(1024 * 1024))
-        print("  [+] suspect/gros_fichier.bin (150 Mo)")
+        for rel, size in (("propre/gros_fichier.bin", 150), ("suspect/tres_gros_fichier.bin", 501)):
+            with open(os.path.join(base, rel), "wb") as f:
+                for _ in range(size):
+                    f.write(os.urandom(1024 * 1024))
+            print(f"  [+] {rel} ({size} Mo)")
 
     # Fichiers spéciaux : Linux uniquement, et pas sur FAT/exFAT/NTFS
     if os.name == "posix":

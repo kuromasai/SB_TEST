@@ -17,12 +17,20 @@ mais n'influent pas sur le verdict.
 
 Une détection sur un chemin absent de l'inventaire est gardée elle aussi : elle
 ne doit pas disparaître parce que la jointure a échoué.
+
+Avec --partiel (scan annulé ou en erreur, appelé par export_scan.py), les étapes
+n'ont pas toutes tourné : seul ce qui a été trouvé donne un verdict, tout le
+reste est « NON_ANALYSE », jamais « CLEAN ».
 """
+import sys
+
 from common import INFO_FLAGS, load_json, write_json
 
+PARTIAL = "--partiel" in sys.argv[1:]
+
 files = load_json("files.json")
-clamav = load_json("clamav.json")
-yara = load_json("yara.json")
+clamav = load_json("clamav.json", {} if PARTIAL else None)
+yara = load_json("yara.json", {} if PARTIAL else None)
 # Sorties optionnelles : tolérées absentes si une étape a été sautée
 docs = load_json("docs.json", {})
 archives = load_json("archives.json", {})
@@ -46,12 +54,14 @@ unknown = [p for p in dict.fromkeys([*clamav, *yara])
 
 results = {}
 for filepath in files + unknown:
-    clam = clamav.get(filepath, NOT_SCANNED)
+    clam = clamav.get(filepath, "" if PARTIAL else NOT_SCANNED)
     yar = yara.get(filepath, [])
     doc_flags = docs.get(filepath, [])
     archive_flags = archives.get(filepath, [])
     special_flags = special.get(filepath, [])
     level = clam_level(clam)
+    if PARTIAL and (not clam or clam.startswith("ERREUR:")):
+        level = None  # pas analysé : ce n'est pas une détection
     alert_doc_flags = [f for f in doc_flags if f not in INFO_FLAGS]
 
     if level == "INFECTED":
@@ -61,6 +71,8 @@ for filepath in files + unknown:
         # pas pu être vérifié -> suspect, pas « CLEAN » par défaut (cf
         # l'échantillon Mirai zippé/protégé passé inaperçu).
         verdict = "SUSPICIOUS"
+    elif PARTIAL:
+        verdict = "NON_ANALYSE"
     else:
         verdict = "CLEAN"
 

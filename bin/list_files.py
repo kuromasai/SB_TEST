@@ -10,21 +10,31 @@ special.json, au format des détecteurs { "chemin/relatif": ["FLAG"] }.
 
 Écrit aussi clamav_files.txt, la liste donnée à ClamAV (--file-list). ClamAV
 répond alors pour chaque fichier, et n'est plus limité à 15 niveaux de dossiers
-comme lorsqu'il parcourt la clé lui-même.
+comme lorsqu'il parcourt la clé lui-même. yara_files.txt est l'équivalent pour
+YARA-X (cf YARA_LINKS dans common.py pour les noms qu'il ne sait pas lire).
 """
 import hashlib
 import os
+import shutil
 import stat
 
-from common import CLAMAV_FILES, MOUNT, rel_path, write_json
+from common import (
+    CLAMAV_FILES, MOUNT, YARA_FILES, YARA_LINKS, load_json, rel_path, write_json,
+)
 
 # ClamAV lit sa liste ligne par ligne et coupe les lignes à 1023 octets. Les
 # chemins qu'il ne pourrait pas lire correctement n'y sont pas mis : sans
 # réponse de ClamAV, correlate.py les marque suspects.
 CLAMAV_MAX_PATH = 1000
 
+# Entrée ajoutée à l'inventaire quand le journal de la clé n'a pas pu être relu
+# (cf ScanWorker._monter) : des fichiers récents peuvent être invisibles, la clé
+# ne doit donc pas finir « PROPRE ».
+UNREAD_JOURNAL = "(clé mal éjectée : des fichiers récents peuvent manquer)"
+
 files = []
 clamav_paths = []
+yara_paths = []
 hashes = {}
 special = {}
 
@@ -52,6 +62,25 @@ def special_kind(mode):
         return "SOCKET"
     return "INCONNU"
 
+
+def yara_path(full_path, index):
+    """Chemin à donner à YARA-X : le vrai, ou un lien s'il ne saurait pas le lire
+    (octets invalides en UTF-8, retour à la ligne)."""
+    try:
+        full_path.encode("utf-8")
+        if "\n" not in full_path and "\r" not in full_path:
+            return full_path
+    except UnicodeEncodeError:
+        pass
+    os.makedirs(YARA_LINKS, exist_ok=True)
+    link = f"{YARA_LINKS}/{index}"
+    os.symlink(full_path, link)
+    return link
+
+
+shutil.rmtree(YARA_LINKS, ignore_errors=True)
+if load_json("scan_info.json", {}).get("unread_journal"):
+    flag(UNREAD_JOURNAL, "JOURNAL_NON_LU", "NON CALCULÉ")
 
 for root, dirnames, filenames in os.walk(MOUNT, onerror=on_walk_error):
     # os.walk ne suit pas les liens vers des dossiers : on les signale
@@ -85,6 +114,7 @@ for root, dirnames, filenames in os.walk(MOUNT, onerror=on_walk_error):
                 for chunk in iter(lambda: f.read(65536), b""):
                     sha256.update(chunk)
             hashes[relative] = sha256.hexdigest()
+            yara_paths.append(yara_path(full_path, len(files) - 1))
         except OSError as e:
             hashes[relative] = f"ERREUR : {e}"
             special.setdefault(relative, []).append("FICHIER_ILLISIBLE")
@@ -92,8 +122,9 @@ for root, dirnames, filenames in os.walk(MOUNT, onerror=on_walk_error):
 write_json("files.json", files)
 write_json("hashes.json", hashes)
 write_json("special.json", special)
-with open(CLAMAV_FILES, "w", newline="\n") as f:
-    f.writelines(path + "\n" for path in clamav_paths)
+for list_path, paths in ((CLAMAV_FILES, clamav_paths), (YARA_FILES, yara_paths)):
+    with open(list_path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
+        f.writelines(path + "\n" for path in paths)
 
 print(f"[+] {len(files)} fichier(s) inventorié(s) et hashé(s)")
 if special:

@@ -67,8 +67,9 @@ détection ; l'opérateur obtient un verdict clair et sait s'il peut utiliser la
 
 **Ce que la station garantit :**
 
-- **La clé n'est jamais modifiée** : elle est montée en lecture seule, sans possibilité
-  d'exécuter quoi que ce soit dessus.
+- **La clé n'est jamais modifiée** : elle est protégée en écriture par le noyau puis montée en
+  lecture seule, sans possibilité d'exécuter quoi que ce soit dessus.
+- **Seules les clés USB sont proposées** : un disque interne n'est ni affiché, ni démonté.
 - Les fichiers suspects ou infectés sont **copiés en quarantaine** sur la station (en lecture
   seule) pour analyse ; c'est l'opérateur qui les supprime lui-même de la clé.
 - En cas de doute, la station **signale plutôt que de laisser passer** : un fichier que les
@@ -161,11 +162,17 @@ toutes les 2 s pour détecter les partitions USB. Au lancement d'un scan, un `Sc
 (QThread) :
 
 1. vide les anciens fichiers de `logs/`, écrit `scan_info.json` (clé, opérateur, partitions),
-   démonte tout montage automatique puis monte la partition dans `mount/` avec
-   `ro,nosuid,nodev,noexec` ;
+   démonte tout montage automatique, protège la partition en écriture (`blockdev --setro`,
+   état d'origine remis à la fin) puis la monte dans `mount/` avec `ro,nosuid,nodev,noexec`.
+   Le journal d'une clé mal éjectée n'est pas rejoué (`noload` / `norecovery`), car cela
+   écrirait dessus : des fichiers récents peuvent donc être invisibles, et la clé est
+   signalée suspecte ;
 2. exécute les étapes du pipeline dans l'ordre, chacune avec un délai maximum et annulable
    depuis l'interface (la clé est toujours démontée à la fin, même en cas d'erreur) ;
 3. affiche le rapport HTML et lit le verdict dans `logs/correlation.json`.
+
+Une seule fenêtre peut être ouverte à la fois (verrou `logs/interface.lock`, libéré par le
+noyau même après un plantage).
 
 Chaque étape est **un processus séparé**. Les étapes communiquent **uniquement par des
 fichiers JSON dans `/opt/station-blanche/logs/`**, et les fichiers y sont toujours identifiés
@@ -173,10 +180,10 @@ par leur **chemin relatif à `mount/`**, qui sert de clé de jointure.
 
 | # | Étape | Outil / script | Sortie |
 |:---:|---|---|---|
-| 1 | Inventaire | `list_files.py` | `files.json`, `hashes.json` (SHA-256), `special.json` (liens symboliques, FIFO, fichiers illisibles : jamais ouverts), `clamav_files.txt` (liste pour ClamAV) |
+| 1 | Inventaire | `list_files.py` | `files.json`, `hashes.json` (SHA-256), `special.json` (liens symboliques, FIFO, fichiers illisibles : jamais ouverts), `clamav_files.txt` et `yara_files.txt` (listes pour ClamAV et YARA-X) |
 | 2 | ClamAV | `clamdscan --fdpass` si le démon répond, sinon `clamscan` (alertes fichiers trop gros et chiffrés activées), sur la liste des fichiers de l'inventaire : une réponse est exigée pour chacun | `clamav.log`, `clamav.exitcode` |
 | 3 | Vérif. archives | `scan_archives.py` (zip, 7z, rar : archives protégées, corrompues, non analysables) | `archives.json` |
-| 4 | YARA-X | `yr scan --recursive --compiled-rules` (règles compilées et mises en cache) | `yara.ndjson`, `yara.exitcode` |
+| 4 | YARA-X | `yr scan --scan-list --compiled-rules` sur la liste de l'inventaire (règles compilées et mises en cache) | `yara.ndjson`, `yara.exitcode` |
 | 5 | Analyse documents | `scan_docs.py` : oletools / mraptor (Office), rtfobj (RTF), mots-clés PDF, exécutables déguisés | `docs.json` |
 | 6 | Parsing | `parse_clamav.py`, `parse_yara.py` | `clamav.json`, `yara.json` |
 | 7 | Corrélation | `correlate.py` | `correlation.json` |
@@ -195,7 +202,16 @@ toutes la même forme : `{ "chemin/relatif": ["FLAG", ...] }`. Exemples de flags
 [elastic/protections-artifacts](https://github.com/elastic/protections-artifacts)), plus la
 règle de test `EICAR_test.yar`. Les règles qui exigent des variables externes sont écartées
 avant la compilation. Le résultat compilé (`compiled_rules.yarc`) est réutilisé tant que les
-règles ne changent pas ; le premier scan est donc plus long que les suivants.
+règles ne changent pas ; le premier scan est donc plus long que les suivants. Si une mise à
+jour apporte une règle invalide, la dernière version compilée valide est utilisée, avec un
+avertissement dans le rapport et dans le dashboard ; sans version valide, le scan échoue.
+
+**Limites de ClamAV** (`bin/clamav_limites.py`, communes à `clamd` et à `clamscan`) : 500 Mo par
+fichier, 1000 Mo de contenu décompressé, 10 min par fichier. Au-delà, le fichier est signalé
+suspect. L'interface n'utilise `clamd` que si `clamd.conf` contient ces valeurs.
+
+**Noms de fichiers non UTF-8** : ils sont analysés comme les autres, et affichés avec leurs octets
+invalides sous la forme `\xE9` dans le rapport et le dashboard.
 
 ### Règle de verdict
 
@@ -205,7 +221,7 @@ règles ne changent pas ; le premier scan est donc plus long que les suivants.
 |---|:---:|
 | Détection ClamAV par signature | 🔴 `INFECTED` |
 | Détection ClamAV `Heuristics.*`, erreur d'analyse ou aucune réponse de ClamAV (`ERREUR:*`) | 🟠 `SUSPICIOUS` |
-| Correspondance YARA, flag document, archive ou fichier spécial | 🟠 `SUSPICIOUS` |
+| Correspondance YARA, flag document, archive ou fichier spécial, clé mal éjectée | 🟠 `SUSPICIOUS` |
 | Aucun des cas ci-dessus | 🟢 `CLEAN` |
 
 Les flags **informatifs** (`INFO_FLAGS` dans `bin/common.py`, par exemple `MACRO_AUTOEXEC` :
@@ -217,7 +233,8 @@ macro lancée à l'ouverture, courante dans les classeurs métier du CHU) sont a
 
 - `export_scan.py` rassemble les JSON du scan dans un seul document compressé, déposé dans
   `spool/pending/`. Il **ne touche jamais au réseau** et ne peut pas faire échouer un scan.
-  Il est aussi appelé pour les scans annulés ou en erreur (statut `ANNULE` / `ERREUR`).
+  Il est aussi appelé pour les scans annulés ou en erreur (statut `ANNULE` / `ERREUR`) : ce qui
+  a déjà été trouvé est envoyé et déclenche l'alerte, le reste est marqué « non analysé ».
 - `sync_dashboard.py` (service systemd `station-blanche-sync`, lancé après chaque scan et
   toutes les 10 min par un timer) envoie un **signal de vie** (versions des signatures,
   heure de la station, nombre d'envois en attente) puis les scans en attente, du plus ancien
@@ -248,7 +265,7 @@ macro lancée à l'ouverture, courante dans les classeurs métier du CHU) sont a
 
 | Côté station | Côté dashboard |
 |---|---|
-| Montage de la clé en `ro,nosuid,nodev,noexec` : la clé n'est jamais modifiée | HTTPS uniquement, certificat épinglé sur chaque station |
+| Clé protégée en écriture (`blockdev --setro`) et montée en `ro,nosuid,nodev,noexec` : jamais modifiée | HTTPS uniquement, certificat épinglé sur chaque station |
 | Liens symboliques et fichiers spéciaux jamais suivis ni ouverts | Un jeton par station, stocké haché ; la station est identifiée par son jeton, pas par son nom |
 | Quarantaine en copies 0400 ; les fichiers ne quittent jamais la station | Mots de passe hachés (10 caractères min.), sessions de 8 h, protection CSRF, limitation des tentatives de connexion |
 | Noms de fichiers et sorties d'outils échappés dans le rapport HTML | Noms de fichiers échappés à l'affichage et neutralisés dans les CSV (pas de formule Excel) |
@@ -265,6 +282,7 @@ Station_blanche/                      → déployé dans /opt/station-blanche
 ├── bin/
 │   ├── station_blanche.py            interface PyQt5 + orchestrateur du pipeline
 │   ├── common.py                     chemins, palette, lecture/écriture JSON, signatures
+│   ├── clamav_limites.py             limites d'analyse de ClamAV (clamd et clamscan)
 │   ├── list_files.py                 inventaire + SHA-256
 │   ├── scan_archives.py              vérification des archives
 │   ├── scan_docs.py                  analyse Office / RTF / PDF / exécutables déguisés
@@ -444,6 +462,11 @@ YARA > 30 jours), qui n'a pas donné signe de vie depuis 24 h (« en retard ») 
 | « certificate verify failed » | Mauvais certificat, ou dashboard installé avec une autre IP |
 | `~/dashboard.crt` vide après `openssl s_client` | La station ne joint pas le dashboard sur 8443 |
 | Le navigateur affiche un avertissement de sécurité | Certificat du dashboard non importé dans les autorités racines du poste Windows |
+| « Station Blanche est déjà ouverte » | Une autre fenêtre est ouverte (éventuellement réduite) |
+| « Clé mal éjectée » | Clé retirée sans éjection : la rebrancher sur son poste d'origine, l'éjecter, puis relancer le scan |
+| « Règles YARA invalides » | Règle publiée avec une erreur : relancer `update_signatures.sh` plus tard ; en attendant, la version précédente est utilisée |
+| « clamd ignoré » dans le log | `clamd.conf` n'a pas les limites attendues : relancer l'installeur (le scan se fait avec `clamscan`, plus lent) |
+| Clé absente de la liste | Seuls les périphériques USB sont proposés |
 | Premier scan très long | Compilation initiale des règles YARA (mise en cache pour les scans suivants) |
 | L'application refuse de démarrer | Elle doit être lancée par la commande `station-blanche` (droits root) |
 

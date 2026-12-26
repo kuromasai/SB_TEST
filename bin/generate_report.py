@@ -3,7 +3,8 @@
 generate_report.py — Génère reports/report_<date>.html, le rapport réduit
 affiché sur la station (QWebEngineView) : nom de la clé, date et heure du
 scan, nombre de fichiers propres / suspects / infectés et liste des fichiers
-avec leur verdict, pour que l'opérateur sache quoi supprimer de la clé.
+avec leur verdict, pour que l'opérateur sache quoi supprimer de la clé, précédés
+des avertissements qui limitent la portée du scan (scan_info.json, « warnings »).
 
 Le détail des outils (ClamAV, YARA, documents, archives), les hashes, les
 versions des signatures et les avertissements ne sont plus affichés ici : ils
@@ -19,10 +20,13 @@ from common import (
     LOGO_PATH, REPORTS,
     CHU_BLUE_DARK, CHU_GRAY, CHU_BG, CHU_SURFACE, CHU_BORDER, CHU_TEXT,
     STATUS_GREEN, STATUS_ORANGE, STATUS_RED,
-    load_json,
+    affichable, load_json,
 )
 
-esc = html_module.escape
+
+def esc(text):
+    return html_module.escape(affichable(text))
+
 
 os.makedirs(REPORTS, exist_ok=True)
 
@@ -72,6 +76,9 @@ for filepath, v in sorted(correlation.items(),
     </tr>"""
 if not rows:
     rows = '<tr><td colspan="2">Aucun fichier sur la clé.</td></tr>'
+
+# Avertissements du scan (ex. règles YARA non recompilées), posés par l'interface
+warnings_html = "".join(f'<div class="warning">{esc(w)}</div>' for w in scan_info.get("warnings", []))
 
 html_content = f"""<!DOCTYPE html>
 <html lang="fr">
@@ -162,6 +169,15 @@ html_content = f"""<!DOCTYPE html>
             font-size: 12px;
             font-weight: 600;
         }}
+        .warning {{
+            background: {CHU_SURFACE};
+            border: 1px solid {STATUS_ORANGE};
+            border-left-width: 5px;
+            border-radius: 8px;
+            padding: 10px 14px;
+            margin-bottom: 14px;
+            font-size: 13px;
+        }}
         footer {{
             margin-top: 32px;
             padding-top: 12px;
@@ -177,6 +193,7 @@ html_content = f"""<!DOCTYPE html>
         <h1>Station Blanche — Rapport d'analyse</h1>
     </header>
 
+    {warnings_html}
     <div class="summary">
         <div class="stat">
             <div class="value text">{esc(key_name)}</div>

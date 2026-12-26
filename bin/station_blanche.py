@@ -9,6 +9,7 @@ import os
 import re
 import json
 import glob
+import fcntl
 import signal
 import shutil
 import hashlib
@@ -26,11 +27,12 @@ from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer, QUrl
 from PyQt5.QtGui import QTextCursor, QPixmap
 from PyQt5.QtWebEngineWidgets import QWebEngineView, QWebEngineSettings
 
+from clamav_limites import CLAMSCAN_ARGS, clamd_mismatch
 from common import (
-    BIN, LOGS, REPORTS, MOUNT, YARA_RULES, LOGO_PATH, CLAMAV_FILES, CLAMAV_MAX_AGE_DAYS,
+    BIN, LOGS, REPORTS, MOUNT, YARA_RULES, LOGO_PATH, CLAMAV_FILES, YARA_FILES, CLAMAV_MAX_AGE_DAYS,
     CHU_BLUE_DARK, CHU_BLUE_LIGHT, CHU_GRAY, CHU_BG, CHU_SURFACE, CHU_BORDER, CHU_TEXT,
     STATUS_GREEN, STATUS_ORANGE, STATUS_RED,
-    load_json, write_json, clamav_db_info, age_days,
+    affichable, load_json, write_json, clamav_db_info, age_days,
 )
 
 STEPS = [
@@ -59,11 +61,22 @@ SYSTEM_CMD_TIMEOUT = 60
 EXPORT_TIMEOUT = 5 * 60
 
 CLAMD_CONF = "/etc/clamav/clamd.conf"
-# Options clamd indispensables pour qu'un fichier non analysé soit signalé
-CLAMD_REQUIRED_OPTS = ("AlertExceedsMax", "AlertEncrypted")
+
+# Verrou d'instance unique. Dans logs/ : exclu du rsync de l'installeur
+INSTANCE_LOCK = f"{LOGS}/interface.lock"
 
 YARA_COMPILED = f"{YARA_RULES}/compiled_rules.yarc"
 YARA_COMPILED_SIG = f"{YARA_COMPILED}.sig"
+
+# Montage sans relire le journal (ce qui écrirait sur la clé), si nécessaire
+MOUNT_OPTIONS = "ro,nosuid,nodev,noexec"
+NO_JOURNAL_OPTIONS = {
+    "ext3": "noload", "ext4": "noload", "xfs": "norecovery",
+    "f2fs": "norecovery", "btrfs": "rescue=nologreplay",
+}
+
+# Un disque USB monté à l'un de ces endroits est celui du système : jamais proposé
+SYSTEM_MOUNTPOINTS = {"/", "/boot", "/boot/efi", "/home", "/opt", "/usr", "/var", "[SWAP]"}
 
 LSBLK_COLUMNS = "NAME,TYPE,SIZE,MOUNTPOINT,TRAN,FSTYPE,LABEL,SERIAL,VENDOR,MODEL"
 
@@ -270,12 +283,23 @@ class ScanCancelled(Exception):
     """Scan interrompu par l'opérateur."""
 
 
+def mountpoints(node):
+    """Points de montage d'un périphérique lsblk et de tout ce qu'il contient."""
+    found = {node.get("mountpoint")}
+    for child in node.get("children") or []:
+        found |= mountpoints(child)
+    return found
+
+
 def list_block_devices():
-    """Périphériques analysables, via `lsblk -J`.
+    """Périphériques USB analysables, via `lsblk -J`. Les disques internes ne sont
+    jamais renvoyés : l'interface ne doit ni les proposer, ni les démonter.
     Renvoie une liste de dicts : partitions, et disques sans table de
     partitions portant directement un système de fichiers (clé « superfloppy »)."""
+    # errors : une étiquette de volume accentuée n'est pas toujours en UTF-8
     out = subprocess.check_output(
-        ["lsblk", "-J", "-p", "-o", LSBLK_COLUMNS], text=True, timeout=SYSTEM_CMD_TIMEOUT
+        ["lsblk", "-J", "-p", "-o", LSBLK_COLUMNS], text=True, encoding="utf-8",
+        errors="replace", timeout=SYSTEM_CMD_TIMEOUT
     )
     devices = []
 
@@ -283,10 +307,11 @@ def list_block_devices():
         return (value or "").strip()
 
     for disk in json.loads(out).get("blockdevices", []):
-        if disk.get("type") != "disk":
+        if disk.get("type") != "disk" or clean(disk.get("tran")) != "usb":
+            continue
+        if mountpoints(disk) & SYSTEM_MOUNTPOINTS:
             continue
         disk_info = {
-            "usb": clean(disk.get("tran")) == "usb",
             "serial": clean(disk.get("serial")),
             "vendor": clean(disk.get("vendor")),
             "model": clean(disk.get("model")),
@@ -326,9 +351,18 @@ class ScanWorker(QThread):
         self._cancelled = False
         self._exported = False
         self._lock = threading.Lock()
+        self._device_id = None   # numéro du périphérique, connu une fois la clé montée
+        self._errors = []        # sortie d'erreur du dernier run_cmd avec stdout_path
 
     def emit_log(self, msg, level="info"):
-        self.log_signal.emit(msg, level)
+        self.log_signal.emit(affichable(msg), level)
+
+    def warn_operator(self, msg):
+        """Avertissement qui limite la portée du scan : affiché dans le log et dans
+        le rapport, et envoyé au dashboard."""
+        self.emit_log(f"[!] {msg}", "warn")
+        self.scan_info.setdefault("warnings", []).append(msg)
+        self._write_scan_info()
 
     # ------------------------------------------------------------------
     # Exécution des processus (timeout + annulation)
@@ -363,10 +397,13 @@ class ScanWorker(QThread):
         sans être affichées."""
         self._check_cancel()
         err_file = tempfile.TemporaryFile() if stdout_path else None
+        # --pdeathsig : si l'interface plante, l'étape en cours s'arrête avec elle, au
+        # lieu de continuer à écrire dans logs/ pendant le scan de la fenêtre suivante.
+        # surrogateescape : les noms de fichiers non UTF-8 sont écrits tels quels.
         proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE,
+            ["setpriv", "--pdeathsig", "KILL", "--", *cmd], stdout=subprocess.PIPE,
             stderr=err_file if err_file else subprocess.STDOUT,
-            text=True, errors="replace", start_new_session=True
+            text=True, encoding="utf-8", errors="surrogateescape", start_new_session=True
         )
         with self._lock:
             self._proc = proc
@@ -382,7 +419,8 @@ class ScanWorker(QThread):
         timer = threading.Timer(timeout, on_timeout)
         timer.daemon = True
         timer.start()
-        out = open(stdout_path, "w") if stdout_path else None
+        out = (open(stdout_path, "w", encoding="utf-8", errors="surrogateescape")
+               if stdout_path else None)
         try:
             for line in proc.stdout:
                 line = line.rstrip()
@@ -403,6 +441,7 @@ class ScanWorker(QThread):
             err_file.seek(0)
             err_lines = [l.rstrip() for l in err_file.read().decode("utf-8", "replace").splitlines() if l.strip()]
             err_file.close()
+            self._errors = err_lines
             if quiet_on_success and proc.returncode == 0:
                 warnings = sum(1 for l in err_lines if l.lstrip().startswith("warning"))
                 if warnings:
@@ -481,9 +520,19 @@ class ScanWorker(QThread):
         os.makedirs(REPORTS, exist_ok=True)
 
         # Nettoyage logs précédents
-        for pattern in ("*.json", "*.log", "*.exitcode", "*.ndjson", "*.txt"):
+        for pattern in ("*.json", "*.log", "*.exitcode", "*.ndjson", "*.txt", "*.tmp"):
             for f in glob.glob(f"{LOGS}/{pattern}"):
                 os.remove(f)
+
+        # Le nom choisi (ex. /dev/sdb1) désigne-t-il toujours la même clé ? Après un
+        # débranchement, il peut être repris par un autre disque. Les informations
+        # inconnues au moment du choix (udev pas encore passé) sont complétées.
+        current = next((d for d in list_block_devices() if d["name"] == self.device), None)
+        same_key = current is not None and all(
+            not self.device_info.get(k) or current[k] == self.device_info[k]
+            for k in ("serial", "vendor", "model", "size"))
+        if same_key:
+            self.device_info = current
 
         # Informations de traçabilité reprises dans le rapport
         now = datetime.now()
@@ -505,40 +554,99 @@ class ScanWorker(QThread):
         if clam_age is not None and clam_age > CLAMAV_MAX_AGE_DAYS:
             self.emit_log(f"[!] Base ClamAV datant de {clam_age} jours — mettre à jour les signatures", "warn")
 
-        # Démontage automount existant (un périphérique peut avoir plusieurs points de montage)
-        result = subprocess.run(
-            ["findmnt", "-n", "-o", "TARGET", "--source", self.device],
-            capture_output=True, text=True, timeout=SYSTEM_CMD_TIMEOUT
-        )
-        for existing in result.stdout.splitlines():
-            existing = existing.strip()
-            if existing:
-                self.emit_log(f"[~] Démontage automount : {existing}")
-                subprocess.run(["umount", existing], timeout=SYSTEM_CMD_TIMEOUT)
+        if not same_key:
+            raise StepError("La clé sélectionnée n'est plus branchée — actualisez la liste.")
 
         # Point de montage déjà occupé (scan précédent interrompu)
-        if self._is_mounted():
-            subprocess.run(["umount", MOUNT], stderr=subprocess.DEVNULL, timeout=SYSTEM_CMD_TIMEOUT)
+        self._unmount()
 
-        # Montage
-        self.emit_log(f"[+] Montage de {self.device} en lecture seule")
-        ret = subprocess.run(
-            ["mount", "-o", "ro,nosuid,nodev,noexec", self.device, MOUNT],
-            timeout=SYSTEM_CMD_TIMEOUT
-        ).returncode
-        if ret != 0:
-            raise StepError("Échec du montage — vérifiez le périphérique.")
+        # Démontage automount existant (un périphérique peut avoir plusieurs points de montage)
+        for existing in self._device_mountpoints():
+            self.emit_log(f"[~] Démontage automount : {existing}")
+            subprocess.run(["umount", existing], timeout=SYSTEM_CMD_TIMEOUT)
+        if self._device_mountpoints():
+            raise StepError("La clé est utilisée par un autre programme : fermez-le, puis relancez le scan.")
 
+        protected = self._write_protect()
         try:
+            self._mount()
             self._run_pipeline()
         finally:
-            # Démontage garanti
+            # Démontage garanti, puis état d'origine de la clé
             if self._is_mounted():
                 self.emit_log("[+] Démontage")
-                ret = subprocess.run(["umount", MOUNT], timeout=SYSTEM_CMD_TIMEOUT).returncode
-                if ret != 0:
-                    self.emit_log("[!] Démontage refusé, démontage différé (umount -l)", "warn")
-                    subprocess.run(["umount", "-l", MOUNT], timeout=SYSTEM_CMD_TIMEOUT)
+                self._unmount()
+            if protected:
+                subprocess.run(["blockdev", "--setrw", self.device],
+                               stderr=subprocess.DEVNULL, timeout=SYSTEM_CMD_TIMEOUT)
+
+    def _check_still_plugged(self):
+        """Une clé retirée laisse des fichiers illisibles, que les étapes sautent :
+        le scan échoue alors au lieu de donner un verdict."""
+        if self._device_id is None:
+            return
+        try:
+            unplugged = os.stat(self.device).st_rdev != self._device_id
+        except OSError:
+            unplugged = True
+        if unplugged:
+            raise StepError("La clé a été retirée pendant l'analyse.")
+
+    def _device_mountpoints(self):
+        out = subprocess.run(
+            ["findmnt", "-n", "-o", "TARGET", "--source", self.device],
+            capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
+            timeout=SYSTEM_CMD_TIMEOUT
+        ).stdout
+        return [line.strip() for line in out.splitlines() if line.strip()]
+
+    def _write_protect(self):
+        """Interdit toute écriture sur la clé au niveau du noyau. `mount -o ro` ne
+        suffit pas : il rejoue le journal d'une clé mal éjectée, donc la modifie.
+        Renvoie True si l'état d'origine (écriture permise) est à remettre."""
+        def read_only():
+            return subprocess.run(["blockdev", "--getro", self.device], capture_output=True,
+                                  text=True, timeout=SYSTEM_CMD_TIMEOUT).stdout.strip() == "1"
+        if read_only():
+            return False
+        subprocess.run(["blockdev", "--setro", self.device], timeout=SYSTEM_CMD_TIMEOUT)
+        if not read_only():
+            raise StepError("Impossible de protéger la clé en écriture.")
+        return True
+
+    def _mount(self):
+        def mount(options):
+            return subprocess.run(["mount", "-o", options, self.device, MOUNT],
+                                  capture_output=True, text=True, errors="replace",
+                                  timeout=SYSTEM_CMD_TIMEOUT)
+
+        self.emit_log(f"[+] Montage de {self.device} en lecture seule")
+        self._device_id = os.stat(self.device).st_rdev
+        result = mount(MOUNT_OPTIONS)
+        if result.returncode == 0:
+            return
+        # Clé protégée en écriture et journal à rejouer : le noyau refuse le montage
+        fstype = subprocess.run(["blkid", "-p", "-s", "TYPE", "-o", "value", self.device],
+                                capture_output=True, text=True, timeout=SYSTEM_CMD_TIMEOUT).stdout.strip()
+        no_journal = NO_JOURNAL_OPTIONS.get(fstype)
+        if no_journal and mount(f"{MOUNT_OPTIONS},{no_journal}").returncode == 0:
+            # Les derniers fichiers écrits ne sont peut-être que dans le journal, donc
+            # invisibles ici : list_files.py ajoute une entrée qui rend la clé suspecte.
+            self.scan_info["unread_journal"] = True
+            self.warn_operator(
+                "Clé mal éjectée : des fichiers récents peuvent manquer à l'analyse. La rebrancher "
+                "sur son poste d'origine, l'éjecter proprement, puis relancer un scan.")
+            return
+        self.emit_log(result.stderr.strip(), "warn")
+        raise StepError("Échec du montage — vérifiez le périphérique.")
+
+    def _unmount(self):
+        """Libère MOUNT, même occupé ou monté plusieurs fois."""
+        while self._is_mounted():
+            if subprocess.run(["umount", MOUNT], timeout=SYSTEM_CMD_TIMEOUT).returncode != 0:
+                self.emit_log("[!] Démontage refusé, démontage différé (umount -l)", "warn")
+                if subprocess.run(["umount", "-l", MOUNT], timeout=SYSTEM_CMD_TIMEOUT).returncode != 0:
+                    return
 
     @staticmethod
     def _is_mounted():
@@ -546,8 +654,8 @@ class ScanWorker(QThread):
                               timeout=SYSTEM_CMD_TIMEOUT).returncode == 0
 
     def _clamd_usable(self):
-        """clamd est utilisé s'il répond et si sa configuration signale les
-        fichiers trop gros et chiffrés ; sinon on retombe sur clamscan."""
+        """clamd est utilisé s'il répond et si sa configuration a les limites et les
+        alertes attendues (clamav_limites.py) ; sinon on retombe sur clamscan."""
         if not shutil.which("clamdscan"):
             return False
         try:
@@ -555,10 +663,10 @@ class ScanWorker(QThread):
                 conf = f.read()
         except OSError:
             return False
-        for opt in CLAMD_REQUIRED_OPTS:
-            if not re.search(rf"^\s*{opt}\s+(yes|true)\s*$", conf, re.M | re.I):
-                self.emit_log(f"[~] clamd ignoré : option {opt} absente de {CLAMD_CONF}", "warn")
-                return False
+        mismatch = clamd_mismatch(conf)
+        if mismatch:
+            self.emit_log(f"[~] clamd ignoré : « {mismatch} » absent de {CLAMD_CONF}", "warn")
+            return False
         try:
             return subprocess.run(["clamdscan", "--ping=1"], capture_output=True,
                                   timeout=15).returncode == 0
@@ -581,9 +689,7 @@ class ScanWorker(QThread):
             cmd = ["clamdscan", "--fdpass", "--stdout", f"--file-list={CLAMAV_FILES}"]
         else:
             engine = "clamscan"
-            cmd = ["clamscan", "--stdout",
-                   "--alert-exceeds-max=yes", "--alert-encrypted=yes",
-                   f"--file-list={CLAMAV_FILES}"]
+            cmd = ["clamscan", "--stdout", *CLAMSCAN_ARGS, f"--file-list={CLAMAV_FILES}"]
         self.scan_info["clamav_engine"] = engine
         self._write_scan_info()
         self.emit_log(f"[+] Scan ClamAV en cours ({engine})...")
@@ -617,11 +723,11 @@ class ScanWorker(QThread):
         self.step_signal.emit(STEP_IDX["YARA-X"])
         compiled = self._ensure_compiled_yara_rules()
         self.emit_log("[+] Scan YARA-X en cours...")
-        # --recursive : sans lui, `yr scan` n'analyse pas les sous-dossiers.
-        # Placé avant une autre option pour qu'il ne prenne jamais de valeur.
+        # Liste de l'inventaire plutôt que --recursive : `yr` plante sur un nom de
+        # fichier invalide en UTF-8 (cf YARA_LINKS dans common.py).
         yara_exit = self.run_cmd(
-            ["yr", "scan", "--recursive", "--output-format=ndjson",
-             "--compiled-rules", compiled, MOUNT],
+            ["yr", "scan", "--scan-list", "--output-format=ndjson",
+             "--compiled-rules", compiled, YARA_FILES],
             YARA_TIMEOUT, stdout_path=f"{LOGS}/yara.ndjson"
         )
         with open(f"{LOGS}/yara.exitcode", "w") as f:
@@ -630,9 +736,13 @@ class ScanWorker(QThread):
             # Contrairement à yara classique (exit 1 = matches trouvés), yara-x
             # réserve un code non nul aux erreurs réelles.
             raise StepError(f"YARA-X a rencontré une erreur (code {yara_exit}).")
+        if any(line.startswith("error") for line in self._errors):
+            # `yr` renvoie 0 même s'il n'a pas pu ouvrir un fichier
+            raise StepError("YARA-X n'a pas pu lire certains fichiers (clé retirée ou défectueuse ?).")
 
         # Étapes Python restantes
         self.run_python_step("Analyse documents", "scan_docs.py")
+        self._check_still_plugged()
         self.run_python_step("Parsing ClamAV", "parse_clamav.py")
         self.run_python_step("Parsing YARA", "parse_yara.py")
         self.run_python_step("Corrélation", "correlate.py")
@@ -652,7 +762,9 @@ class ScanWorker(QThread):
 
     def _ensure_compiled_yara_rules(self):
         """Compile les règles une seule fois (`yr compile`) et réutilise le
-        résultat tant que les fichiers de règles ne changent pas.
+        résultat tant que les fichiers de règles ne changent pas. Si la compilation
+        échoue (règle invalide après une mise à jour), la dernière version compilée
+        est utilisée, avec un avertissement.
 
         Certaines règles de signature-base utilisent des variables externes
         (filename, extension, owner...) non fournies ici : elles font échouer
@@ -691,6 +803,30 @@ class ScanWorker(QThread):
 
         self.emit_log(f"[+] Compilation de {len(kept_files)} fichier(s) de règles YARA "
                       f"({len(all_rule_files) - len(kept_files)} exclu(s) car variables externes)...")
+        try:
+            self._compile_yara_rules(kept_files)
+        except (StepError, OSError) as e:
+            if not self._compiled_rules_valid():
+                raise StepError(f"{e} Aucune version compilée valide à utiliser à la place.")
+            date = datetime.fromtimestamp(os.path.getmtime(YARA_COMPILED))
+            self.warn_operator(
+                f"Règles YARA invalides : compilation impossible, version du {date:%d/%m/%Y} "
+                "utilisée à la place. Prévenir l'administrateur.")
+            return YARA_COMPILED
+        with open(YARA_COMPILED_SIG, "w") as f:
+            f.write(signature)
+        self.emit_log("[+] Règles YARA compilées")
+        return YARA_COMPILED
+
+    def _compiled_rules_valid(self):
+        """Vrai si `yr` sait relire YARA_COMPILED (fichier absent, abîmé, ou écrit par
+        une autre version de YARA-X : inutilisable)."""
+        with tempfile.NamedTemporaryFile() as empty:
+            return os.path.exists(YARA_COMPILED) and self.run_cmd(
+                ["yr", "scan", "--compiled-rules", YARA_COMPILED, empty.name],
+                YARA_COMPILE_TIMEOUT, stdout_path=os.devnull) == 0
+
+    def _compile_yara_rules(self, kept_files):
         # Dossier caché dans yara_rules/ : même système de fichiers (hardlinks
         # possibles) et ignoré par le glob ci-dessus en cas de reliquat.
         filtered_dir = tempfile.mkdtemp(prefix=".yara_filtered_", dir=YARA_RULES)
@@ -713,10 +849,6 @@ class ScanWorker(QThread):
         if ret != 0 or not os.path.exists(tmp_out):
             raise StepError(f"Échec de la compilation des règles YARA (code {ret}) — voir le log.")
         os.replace(tmp_out, YARA_COMPILED)
-        with open(YARA_COMPILED_SIG, "w") as f:
-            f.write(signature)
-        self.emit_log("[+] Règles YARA compilées")
-        return YARA_COMPILED
 
 
 class StationBlanche(QMainWindow):
@@ -873,13 +1005,13 @@ class StationBlanche(QMainWindow):
             for dev in list_block_devices():
                 self._devices[dev["name"]] = dev
                 label = f"{dev['name']}  [{dev['size'] or '?'}]"
-                if dev["usb"]:
-                    label += "  USB"
                 if dev["label"]:
                     label += f"  « {dev['label']} »"
                 if dev["mountpoint"]:
                     label += f"  monté sur {dev['mountpoint']}"
                 self.combo.addItem(label, dev["name"])
+            if not self._devices:
+                self.combo.addItem("Aucune clé USB détectée")
         except Exception as e:
             self.combo.addItem(f"Erreur : {e}")
         if previous:
@@ -891,7 +1023,7 @@ class StationBlanche(QMainWindow):
         if self.scan_running:
             return
         try:
-            usb = {d["name"] for d in list_block_devices() if d["usb"]}
+            usb = {d["name"] for d in list_block_devices()}
         except Exception:
             return
         if usb == self._last_usb:
@@ -1028,10 +1160,42 @@ class StationBlanche(QMainWindow):
     def _on_error(self, msg):
         self._set_running(False)
         self._log(f"[-] ERREUR : {msg}", "error")
-        self.status_label.setText("Erreur lors du scan")
+        text = "Erreur lors du scan"
+        infected = self._infected_before_stop()
+        if infected:
+            text = f"⚠ SCAN INTERROMPU — {infected} fichier(s) INFECTÉ(S) déjà trouvé(s)"
+            msg += f"\n\n{infected} fichier(s) infecté(s) avaient déjà été trouvés : ne pas utiliser la clé."
+            self._log(f"[-] {infected} fichier(s) infecté(s) trouvé(s) avant l'interruption", "error")
+        self.status_label.setText(text)
         self.status_label.setStyleSheet(f"font-size:15px; font-weight:bold; color:{STATUS_RED}; padding:6px;")
         if self.isVisible():
             QMessageBox.critical(self, "Erreur — Station Blanche", msg)
+
+
+    def _infected_before_stop(self):
+        """Fichiers infectés trouvés avant l'annulation ou l'erreur (export_scan.py a
+        écrit une corrélation partielle)."""
+        if not self.worker or not self.worker.scan_info:
+            return 0  # logs/ contient encore le scan précédent
+        try:
+            return sum(1 for v in load_json("correlation.json", {}).values() if v["verdict"] == "INFECTED")
+        except (OSError, ValueError):
+            return 0
+
+
+def acquire_instance_lock():
+    """Verrou d'instance unique : deux fenêtres partageraient logs/ et mount/, et
+    mélangeraient leurs résultats. Renvoie le fichier à garder ouvert, ou None si une
+    fenêtre est déjà ouverte. Le noyau libère le verrou à la fin du processus, même
+    après un plantage."""
+    os.makedirs(LOGS, exist_ok=True)
+    lock = open(INSTANCE_LOCK, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        return None
+    return lock
 
 
 if __name__ == "__main__":
@@ -1045,6 +1209,12 @@ if __name__ == "__main__":
     sys.argv += ["--no-sandbox"]
     app = QApplication(sys.argv)
     app.setApplicationName("Station Blanche")
+    instance_lock = acquire_instance_lock()
+    if instance_lock is None:
+        message = "Station Blanche est déjà ouverte. Utilisez la fenêtre existante."
+        print(f"[-] {message}")
+        QMessageBox.warning(None, "Station Blanche", message)
+        sys.exit(1)
     window = StationBlanche()
     window.show()
     sys.exit(app.exec_())

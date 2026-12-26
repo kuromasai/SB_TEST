@@ -10,7 +10,8 @@ attendre : ce script ne touche jamais au réseau et ne bloque pas le scan.
 
 Appelé en fin de pipeline avec --statut TERMINE, ou par l'interface avec
 --statut ERREUR / ANNULE quand le scan n'est pas allé au bout (on garde
-alors une trace du branchement de la clé et de ce qui a déjà été analysé).
+alors une trace du branchement de la clé et de ce qui a déjà été trouvé : une
+détection faite avant l'interruption déclenche l'alerte comme les autres).
 
 Seules des métadonnées sont envoyées (chemins, hashes, verdicts, indicateurs) :
 les fichiers mis en quarantaine ne quittent jamais la station.
@@ -24,8 +25,8 @@ import sys
 from datetime import datetime
 
 from common import (
-    CLAMAV_MAX_AGE_DAYS, YARA_MAX_AGE_DAYS, INFO_FLAGS, PAYLOAD_FORMAT,
-    SPOOL_PENDING, load_json, signatures_info, station_name,
+    BIN, CLAMAV_MAX_AGE_DAYS, LOGS, YARA_MAX_AGE_DAYS, INFO_FLAGS, PAYLOAD_FORMAT,
+    SPOOL_PENDING, affichable, load_json, signatures_info, station_name,
 )
 
 parser = argparse.ArgumentParser()
@@ -38,6 +39,24 @@ scan_id = scan_info.get("scan_id")
 if not scan_id:
     print("[!] scan_info.json absent : rien à envoyer au dashboard")
     sys.exit(0)
+
+
+def correlate_partial():
+    """Scan interrompu avant la corrélation : joint les sorties déjà écrites."""
+    if os.path.exists(f"{LOGS}/correlation.json") or not os.path.exists(f"{LOGS}/files.json"):
+        return
+    steps = [["parse_yara.py"], ["correlate.py", "--partiel"]]
+    if os.path.exists(f"{LOGS}/clamav.log"):
+        steps.insert(0, ["parse_clamav.py"])
+    for script, *options in steps:
+        proc = subprocess.run([sys.executable, f"{BIN}/{script}", *options],
+                              capture_output=True, text=True, errors="replace")
+        if proc.returncode != 0:
+            print(f"[!] {script} : {proc.stderr.strip()[-300:]}")
+
+
+if args.statut != "TERMINE":
+    correlate_partial()
 
 correlation = load_json("correlation.json", {})
 hashes = load_json("hashes.json", {})
@@ -53,7 +72,7 @@ except (KeyError, ValueError):
 # ---------------------------------------------------------------------------
 # Avertissements (auparavant affichés dans le rapport de la station)
 # ---------------------------------------------------------------------------
-warnings = []
+warnings = list(scan_info.get("warnings", []))
 
 
 def age_from_iso(value):
@@ -131,12 +150,25 @@ payload = {
     "files": files,
 }
 
+
+
+def displayable(value):
+    """Rend tous les textes valides en UTF-8, pour que le dashboard puisse les lire."""
+    if isinstance(value, str):
+        return affichable(value)
+    if isinstance(value, list):
+        return [displayable(v) for v in value]
+    if isinstance(value, dict):
+        return {k: displayable(v) for k, v in value.items()}
+    return value
+
+
 # Écriture atomique : sync_dashboard.py ne doit jamais lire un fichier à moitié écrit
 os.makedirs(SPOOL_PENDING, mode=0o700, exist_ok=True)
 dest = os.path.join(SPOOL_PENDING, f"{scan_id}.json.gz")
 tmp = os.path.join(SPOOL_PENDING, f".{scan_id}.json.gz.tmp")
 with gzip.open(tmp, "wt", encoding="utf-8") as f:
-    json.dump(payload, f, ensure_ascii=False)
+    json.dump(displayable(payload), f, ensure_ascii=False)
 os.replace(tmp, dest)
 print(f"[+] Scan mis en file d'envoi vers le dashboard ({len(files)} fichier(s))")
 

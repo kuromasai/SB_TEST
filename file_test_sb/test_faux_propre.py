@@ -49,14 +49,15 @@ ecrire(f"{BASE}/yara_rules/vide.yar", "")
 ecrire(f"{OUTILS}/yr", '#!/bin/sh\n[ "$1" = compile ] && : > "$3"\nexit 0\n', True)
 ecrire(f"{TMP}/base/test.ndb", f"SBTest.Malware:0:*:{MARQUEUR.encode().hex()}\n")
 CONF = f"{TMP}/clamd.conf"
-ecrire(CONF, f"LocalSocket {TMP}/clamd.sock\nDatabaseDirectory {TMP}/base\nForeground yes\n"
-             "AlertExceedsMax yes\nAlertEncrypted yes\n")
 os.environ["PATH"] = f"{OUTILS}:{os.environ['PATH']}"
 sys.path.insert(0, f"{BASE}/bin")
 
+import clamav_limites  # noqa: E402
 import station_blanche as sb  # noqa: E402
 
 sb.CLAMD_CONF = CONF
+ecrire(CONF, f"LocalSocket {TMP}/clamd.sock\nDatabaseDirectory {TMP}/base\nForeground yes\n"
+       + "".join(f"{option} {valeur}\n" for option, _, valeur in clamav_limites.OPTIONS))
 
 
 class FauxPropre(unittest.TestCase):

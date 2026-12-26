@@ -77,7 +77,12 @@ clone_at_ref() {
 TMP_DIR=$(mktemp -d /tmp/station-blanche-install-XXXXXX)
 
 # Nettoyage du dossier temporaire à la fin quoi qu'il arrive
+FRESHCLAM_STOPPED=0
 cleanup() {
+  # Ne jamais laisser arrêtée la mise à jour automatique de ClamAV
+  if [ "$FRESHCLAM_STOPPED" -eq 1 ]; then
+    systemctl start clamav-freshclam || true
+  fi
   echo "[+] Nettoyage du dossier temporaire"
   rm -rf "$TMP_DIR"
 }
@@ -169,16 +174,24 @@ pip3 install --break-system-packages python-magic oletools py7zr rarfile
 # Mise à jour signatures ClamAV
 #################################
 echo "[+] Mise à jour ClamAV"
+CLAMAV_UPDATED=1
+FRESHCLAM_STOPPED=1
 systemctl stop clamav-freshclam || true
-freshclam
+if ! freshclam; then
+  # Pas d'arrêt : le service réessaie seul, et sans aucune base ClamAV tous les
+  # fichiers finissent suspects, jamais « PROPRE ».
+  CLAMAV_UPDATED=0
+  echo "[!] Signatures ClamAV non mises à jour — l'installation continue"
+fi
 systemctl start clamav-freshclam || true
+FRESHCLAM_STOPPED=0
 
 #################################
 # Configuration du démon clamd
 #################################
 # L'interface utilise clamdscan (signatures gardées en mémoire, pas de
-# rechargement à chaque scan) uniquement si clamd signale les fichiers trop
-# gros et le contenu chiffré ; sinon elle retombe sur clamscan.
+# rechargement à chaque scan) uniquement si clamd a les alertes et les limites de
+# bin/clamav_limites.py ; sinon elle retombe sur clamscan.
 echo "[+] Configuration de clamd"
 set_clamd_option() {
   local key="$1" value="$2"
@@ -189,8 +202,10 @@ set_clamd_option() {
   fi
 }
 if [ -f "$CLAMD_CONF" ]; then
-  set_clamd_option AlertExceedsMax yes
-  set_clamd_option AlertEncrypted yes
+  CLAMD_OPTIONS=$(python3 "$SOURCE_DIR/bin/clamav_limites.py")
+  while read -r option value; do
+    set_clamd_option "$option" "$value"
+  done <<< "$CLAMD_OPTIONS"
   systemctl enable clamav-daemon || true
   systemctl restart clamav-daemon || echo "[!] clamd n'a pas démarré — clamscan sera utilisé"
 else
@@ -324,6 +339,9 @@ echo "[✓] Règles YARA Elastic  : $BASE/yara_rules/elastic-artifacts/yara/rule
 echo "[✓] Script principal : $BASE/bin/station_blanche.py"
 echo "[✓] Mise à jour des signatures : sudo bash $BASE/update_signatures.sh"
 echo "[✓] Envoi au dashboard : $SB_CONF_DIR/dashboard.conf (test : sudo python3 $BASE/bin/sync_dashboard.py --test)"
+if [ "$CLAMAV_UPDATED" -eq 0 ]; then
+  echo "[!] Signatures ClamAV non mises à jour : relancer sudo bash $BASE/update_signatures.sh"
+fi
 echo "[!] Pare-feu : autoriser la sortie vers l'adresse et le port du dashboard (non fait par ce script)"
 echo "[✓] Les règles YARA seront compilées au premier scan (plus long que les suivants)"
 echo "[✓] Utilisateur '$SB_USER' peut lancer l'appli via la commande : station-blanche"

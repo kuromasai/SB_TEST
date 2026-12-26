@@ -10,6 +10,7 @@ import os
 import socket
 import stat
 import subprocess
+import sys
 from datetime import datetime
 
 BASE = "/opt/station-blanche"
@@ -22,6 +23,10 @@ YARA_RULES = f"{BASE}/yara_rules"
 LOGO_PATH = f"{BASE}/icon/chu_rouen_logo.png"
 # Liste des fichiers à donner à ClamAV, écrite par list_files.py
 CLAMAV_FILES = f"{LOGS}/clamav_files.txt"
+# Idem pour YARA-X, qui ne sait pas lire un chemin invalide en UTF-8 : ces
+# fichiers lui sont donnés par un lien YARA_LINKS/<rang dans files.json>.
+YARA_FILES = f"{LOGS}/yara_files.txt"
+YARA_LINKS = f"{LOGS}/yara_liens"
 
 # Envoi au dashboard : les scans attendent dans spool/pending/ jusqu'à ce que
 # le dashboard en accuse réception (renvoi automatique s'il est injoignable).
@@ -62,6 +67,20 @@ YARA_RULE_REPOS = [
 # fichier ou lance un programme » (MACRO_SUSPICIOUS) rend le fichier suspect.
 INFO_FLAGS = {"MACRO_AUTOEXEC"}
 
+# Un nom de fichier Linux est une suite d'octets, pas forcément de l'UTF-8 (clé
+# ext4 écrite par un vieux système…). Python garde les octets invalides sous une
+# forme spéciale (« surrogateescape ») : on la conserve dans les JSON et entre les
+# étapes, pour toujours désigner le vrai fichier. affichable() la convertit pour
+# tout ce qui sort du pipeline (interface, rapport, dashboard).
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="surrogateescape")
+
+
+def affichable(text):
+    """Texte toujours valide en UTF-8 : un octet invalide devient « \\xE9 »."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+
 
 def rel_path(abs_path):
     """Chemin relatif au point de montage : clé de jointure de tout le pipeline."""
@@ -83,13 +102,16 @@ def load_json(name, default=None):
     path = f"{LOGS}/{name}"
     if default is not None and not os.path.exists(path):
         return default
-    with open(path) as f:
+    with open(path, encoding="utf-8", errors="surrogateescape") as f:
         return json.load(f)
 
 
 def write_json(name, data):
-    with open(f"{LOGS}/{name}", "w") as f:
+    # Écriture atomique : un scan annulé ne laisse jamais un JSON à moitié écrit
+    path = f"{LOGS}/{name}"
+    with open(f"{path}.tmp", "w", encoding="utf-8", errors="surrogateescape") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
+    os.replace(f"{path}.tmp", path)
 
 
 def clamav_db_info():

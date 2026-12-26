@@ -15,7 +15,7 @@ Sur une machine **Linux** (pour avoir EICAR, le lien symbolique et le FIFO) :
 
 ```bash
 python3 generer_fichiers_test.py /media/<utilisateur>/<CLE>               # jeu complet
-python3 generer_fichiers_test.py /media/<utilisateur>/<CLE> --gros-fichier  # + fichier de 150 Mo
+python3 generer_fichiers_test.py /media/<utilisateur>/<CLE> --gros-fichier  # + fichiers de 150 et 501 Mo
 ```
 
 Le lien symbolique et le FIFO exigent une clé formatée en **ext4** : FAT, exFAT et NTFS
@@ -43,7 +43,8 @@ sur la station.
 | `suspect/macro_suspecte.doc` | SUSPECT | `MACRO_AUTOEXEC`, `MACRO_SUSPICIOUS` |
 | `suspect/rtf_equation.rtf` | SUSPECT | `RTF_OBJET_EMBARQUE`, `RTF_EQUATION_EDITOR` |
 | `suspect/facture.pdf` | SUSPECT | `EXECUTABLE_DEGUISE:application/x-dosexec` |
-| `suspect/gros_fichier.bin` (option) | SUSPECT | `Heuristics.Limits.Exceeded` (ClamAV) |
+| `propre/gros_fichier.bin` (option, 150 Mo) | PROPRE | — |
+| `suspect/tres_gros_fichier.bin` (option, 501 Mo) | SUSPECT | `Heuristics.Limits.Exceeded` (ClamAV, limite de 500 Mo) |
 | `suspect/lien_vers_etc_passwd` (ext4) | SUSPECT | `FICHIER_SPECIAL:LIEN_SYMBOLIQUE` — jamais suivi ni copié |
 | `suspect/tube_fifo` (ext4) | SUSPECT | `FICHIER_SPECIAL:FIFO` — le scan ne doit pas bloquer |
 
@@ -59,6 +60,17 @@ Points à contrôler en plus des verdicts :
 finit jamais PROPRE : ClamAV interrompu, dossiers très profonds, noms de fichiers piégés,
 réponse manquante. Il se lance sur une machine avec ClamAV et PyQt5 (la station par exemple),
 dure quelques secondes et ne touche ni à la station ni à une clé.
+
+## Test automatique de la station
+
+`sudo python3 file_test_sb/test_station.py` vérifie tout ce qui entoure l'analyse : seules les
+clés USB sont proposées, la clé n'est jamais modifiée (même mal éjectée), noms de fichiers non
+UTF-8, gros fichiers, mise à jour des signatures en échec, règle YARA invalide, deux fenêtres
+ouvertes, scan annulé ou en erreur, clé retirée. Il utilise des images disque montées en loop :
+il faut être root, avec ClamAV, YARA-X et PyQt5. Il ne touche ni à la station ni à une clé.
+
+`SB_SOURCE=<dossier d'une ancienne version>` lance les mêmes tests sur un autre code, pour
+vérifier qu'un test échoue bien sans la correction.
 
 ## Limites
 

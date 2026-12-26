@@ -9,13 +9,23 @@ Format d'une ligne de logs/yara.ndjson (une par fichier qui matche) :
 import json
 import os
 
-from common import LOGS, rel_path, write_json
+from common import LOGS, YARA_LINKS, load_json, rel_path, write_json
+
+files = load_json("files.json")
+
+
+def scanned_file(path):
+    """Fichier de la clé désigné par YARA-X, éventuellement par un lien (list_files.py)."""
+    if os.path.dirname(path) == YARA_LINKS:
+        return files[int(os.path.basename(path))]
+    return rel_path(path)
+
 
 results = {}
 ndjson_path = f"{LOGS}/yara.ndjson"
 
 if os.path.exists(ndjson_path):
-    with open(ndjson_path, errors="replace") as f:
+    with open(ndjson_path, encoding="utf-8", errors="surrogateescape") as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -30,7 +40,7 @@ if os.path.exists(ndjson_path):
                 continue
             rule_ids = [r.get("identifier", "?") for r in entry.get("rules", [])]
             if rule_ids:
-                results[rel_path(abs_path)] = rule_ids
+                results[scanned_file(abs_path)] = rule_ids
 
 write_json("yara.json", results)
 

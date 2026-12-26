@@ -30,7 +30,7 @@ def split_line(line):
 
 
 results = {}
-with open(f"{LOGS}/clamav.log", errors="replace", newline="\n") as f:
+with open(f"{LOGS}/clamav.log", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
     for raw in f:
         line = raw.rstrip("\n")
         if not line.startswith(PREFIX):
