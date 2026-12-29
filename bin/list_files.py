@@ -24,7 +24,7 @@ from common import (
 
 # ClamAV lit sa liste ligne par ligne et coupe les lignes à 1023 octets. Les
 # chemins qu'il ne pourrait pas lire correctement n'y sont pas mis : sans
-# réponse de ClamAV, correlate.py les marque suspects.
+# réponse de ClamAV, correlate.py les marque « ne peut être analysé ».
 CLAMAV_MAX_PATH = 1000
 
 # Entrée ajoutée à l'inventaire quand le journal de la clé n'a pas pu être relu

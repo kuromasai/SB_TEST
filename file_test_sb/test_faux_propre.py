@@ -121,8 +121,8 @@ class FauxPropre(unittest.TestCase):
         attendu = {nom: "CLEAN" for nom in propres + ["vide.txt"]}
         attendu.update({"virus.exe": "INFECTED", profond: "INFECTED", "a: b.exe": "INFECTED",
                         # Impossibles à transmettre à ClamAV : jamais « propres »
-                        "fac\nture.exe": "SUSPICIOUS", "fac\rture.exe": "SUSPICIOUS",
-                        long: "SUSPICIOUS"})
+                        "fac\nture.exe": "NON_ANALYSE", "fac\rture.exe": "NON_ANALYSE",
+                        long: "NON_ANALYSE"})
         return attendu
 
     def test_cle_piegee_clamscan(self):
@@ -156,7 +156,7 @@ class FauxPropre(unittest.TestCase):
         self.fichier("oublie.txt")
         self.fichier("sain.txt")
         self.outil("clamscan", f'{CLAMSCAN} --database={TMP}/base "$@" | grep -v oublie')
-        self.assertEqual(self.scanner(), {"oublie.txt": "SUSPICIOUS", "sain.txt": "CLEAN"})
+        self.assertEqual(self.scanner(), {"oublie.txt": "NON_ANALYSE", "sain.txt": "CLEAN"})
 
     def test_detection_hors_inventaire(self):
         self.fichier("sain.txt")

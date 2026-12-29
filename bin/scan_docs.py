@@ -23,7 +23,7 @@ from collections import deque
 
 import magic
 
-from common import MOUNT, is_regular_file, load_json, write_json
+from common import MOUNT, is_companion_file, is_regular_file, load_json, write_json
 
 OFFICE_MIMES = {
     "application/msword",
@@ -137,12 +137,15 @@ def scan_office(abs_path):
                     flags.append("MACRO_SUSPICIOUS")
             if hasattr(vba_parser, "detect_dde") and vba_parser.detect_dde():
                 flags.append("EXTERNAL_LINK_DDE")
+            if vba_parser.detect_is_encrypted():
+                flags.append("OFFICE_MOT_DE_PASSE")
         finally:
             vba_parser.close()
     except Exception as e:
-        # fichier corrompu / format non supporté par oletools -> à traiter
-        # comme suspect plutôt que de le laisser passer silencieusement
-        flags.append(f"OFFICE_PARSE_ERROR:{type(e).__name__}")
+        # Fichier corrompu ou format non supporté par oletools : « ne peut être analysé »
+        # plutôt que propre. Un fichier technique d'Office ou de macOS n'est pas un document.
+        if not is_companion_file(abs_path):
+            flags.append(f"OFFICE_PARSE_ERROR:{type(e).__name__}")
     return flags
 
 

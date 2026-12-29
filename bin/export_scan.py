@@ -96,6 +96,9 @@ device = scan_info.get("device", {})
 partitions = scan_info.get("disk_partitions", [])
 if quarantine.get("errors"):
     warnings.append(f"{quarantine['errors']} fichier(s) n'ont pas pu être copiés en quarantaine.")
+unanalyzed = sum(1 for v in correlation.values() if v["verdict"] == "NON_ANALYSE")
+if args.statut == "TERMINE" and unanalyzed:
+    warnings.append(f"{unanalyzed} fichier(s) n'ont pas pu être analysés : ils ne sont pas garantis propres.")
 if args.statut != "TERMINE" and correlation:
     warnings.append("Scan interrompu : les résultats ci-dessous peuvent être incomplets.")
 

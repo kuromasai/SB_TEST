@@ -198,6 +198,19 @@ def mz_bytes():
 # ---------------------------------------------------------------------------
 # Jeu de test
 # ---------------------------------------------------------------------------
+def office_lock_bytes(size=162, user="Utilisateur Test"):
+    """Fichier « ~$document » d'Office : 162 octets (Word) ou 165 (Excel, PowerPoint)."""
+    length = bytes([len(user)])
+    start = (length + user.encode("cp1252")).ljust(54 if size == 162 else 55, b" ")
+    return (start + length + b"\0" + user.encode("utf-16-le")).ljust(size, b"\0")
+
+
+def apple_double_bytes():
+    """Fichier « ._document » de macOS : en-tête, puis deux entrées (Finder, ressources)."""
+    header = struct.pack(">II16sH", 0x00051607, 0x00020000, b"Mac OS X        ", 2)
+    return (header + struct.pack(">III", 9, 50, 3760) + struct.pack(">III", 2, 3810, 286)).ljust(4096, b"\0")
+
+
 def generate(base, with_eicar, big_file):
     print("[+] Fichiers PROPRES")
     write(base, "propre/note.txt", "Note de service - fichier texte propre.\n")
@@ -211,6 +224,14 @@ def generate(base, with_eicar, big_file):
     write(base, "propre/programme.exe", mz_bytes())   # exécutable ordinaire : informatif
     write(base, "propre/pdf_page_ouverture.pdf", pdf_bytes(b"/OpenAction [3 0 R /XYZ null null 0]"))
     write(base, "propre/pdf_donnees_compressees.pdf", pdf_compressed_bytes())
+    write(base, "propre/~$rapport.docx", office_lock_bytes())
+    write(base, "propre/~$budget.xlsx", office_lock_bytes(165))
+    write(base, "propre/._rapport.docx", apple_double_bytes())
+
+    print("[+] Fichiers qui NE PEUVENT ÊTRE ANALYSÉS")
+    write(base, "non_analysable/archive_corrompue.zip", b"PK\x03\x04" + b"\x00" * 10 + b"donnees tronquees")
+    write(base, "non_analysable/document_abime.docx", b"PK\x03\x04" + b"\x00" * 10 + b"donnees tronquees")
+    write(base, "non_analysable/~$faux_temporaire.docx", b"Ceci n'est pas un fichier temporaire d'Office.\x00\x01")
 
     if with_eicar:
         print("[+] Fichiers INFECTÉS (EICAR)")
@@ -227,7 +248,7 @@ def generate(base, with_eicar, big_file):
     if with_eicar:
         # ClamAV ne voit pas EICAR à travers le chiffrement : seul le flag archive le signale
         write(base, "suspect/archive_mot_de_passe_eicar.zip", encrypted_zip_bytes("eicar.com", EICAR))
-    write(base, "suspect/archive_corrompue.zip", b"PK\x03\x04" + b"\x00" * 10 + b"donnees tronquees")
+
     try:
         import py7zr
         path = os.path.join(base, "suspect/archive_mot_de_passe.7z")
@@ -273,7 +294,7 @@ def generate(base, with_eicar, big_file):
         write(base, f"suspect/image_disque.{ext}", b"Fausse image disque." + b"\0" * 2048)
 
     if big_file:
-        for rel, size in (("propre/gros_fichier.bin", 150), ("suspect/tres_gros_fichier.bin", 501)):
+        for rel, size in (("propre/gros_fichier.bin", 150), ("non_analysable/tres_gros_fichier.bin", 501)):
             with open(os.path.join(base, rel), "wb") as f:
                 for _ in range(size):
                     f.write(os.urandom(1024 * 1024))

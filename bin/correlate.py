@@ -6,10 +6,12 @@ Règle :
 - détection ClamAV par signature -> INFECTED
 - sinon, l'un des cas suivants -> SUSPICIOUS :
   * ClamAV : détection heuristique (Heuristics.*, présomption et non malware
-    identifié : contenu chiffré, limite dépassée, PDF obfusqué…) ou erreur de lecture ;
-  * aucune réponse de ClamAV pour ce fichier (jamais « OK » par défaut) ;
+    identifié : contenu chiffré, PDF obfusqué…) ;
   * correspondance YARA, flag document, flag archive ;
-  * fichier spécial ou illisible (special.json).
+  * fichier spécial, clé mal éjectée, partition illisible (special.json).
+- sinon, un résultat de UNREADABLE_FLAGS -> NON_ANALYSE (« Ne peut être analysé ») :
+  la station n'a pas su lire le fichier (mot de passe, fichier abîmé, trop gros, format
+  trop ancien), ou ClamAV n'a rien répondu pour lui (jamais « OK » par défaut).
 - sinon -> CLEAN
 
 Les flags de INFO_FLAGS (ex. MACRO_AUTOEXEC) sont conservés pour le rapport
@@ -24,7 +26,7 @@ reste est « NON_ANALYSE », jamais « CLEAN ».
 """
 import sys
 
-from common import INFO_FLAGS, load_json, write_json
+from common import INFO_FLAGS, UNREADABLE_FLAGS, load_json, write_json
 
 PARTIAL = "--partiel" in sys.argv[1:]
 
@@ -41,9 +43,11 @@ NOT_SCANNED = "ERREUR:non analysé par ClamAV"
 
 
 def clam_level(result):
-    if result == "OK":
+    if result == "OK" or (PARTIAL and not result):
         return None
-    if result.startswith("ERREUR:") or result.startswith("Heuristics."):
+    if result.startswith(UNREADABLE_FLAGS):
+        return "NON_ANALYSE"
+    if result.startswith("Heuristics."):
         return "SUSPICIOUS"
     return "INFECTED"
 
@@ -60,18 +64,16 @@ for filepath in files + unknown:
     archive_flags = archives.get(filepath, [])
     special_flags = special.get(filepath, [])
     level = clam_level(clam)
-    if PARTIAL and (not clam or clam.startswith("ERREUR:")):
-        level = None  # pas analysé : ce n'est pas une détection
-    alert_doc_flags = [f for f in doc_flags if f not in INFO_FLAGS]
+    flags = [f for f in doc_flags if f not in INFO_FLAGS] + archive_flags + special_flags
+    unreadable = [f for f in flags if f.startswith(UNREADABLE_FLAGS)]
 
     if level == "INFECTED":
         verdict = "INFECTED"
-    elif level or yar or alert_doc_flags or archive_flags or special_flags:
-        # Une archive protégée, un fichier illisible ou un lien symbolique n'a
-        # pas pu être vérifié -> suspect, pas « CLEAN » par défaut (cf
-        # l'échantillon Mirai zippé/protégé passé inaperçu).
+    elif level == "SUSPICIOUS" or yar or len(flags) > len(unreadable):
+        # Une archive protégée ou un lien symbolique est suspect, pas « CLEAN » par
+        # défaut (cf l'échantillon Mirai zippé/protégé passé inaperçu).
         verdict = "SUSPICIOUS"
-    elif PARTIAL:
+    elif PARTIAL or level or unreadable:
         verdict = "NON_ANALYSE"
     else:
         verdict = "CLEAN"
@@ -89,4 +91,6 @@ write_json("correlation.json", results)
 
 infected = sum(1 for v in results.values() if v["verdict"] == "INFECTED")
 suspicious = sum(1 for v in results.values() if v["verdict"] == "SUSPICIOUS")
-print(f"[+] Corrélation terminée : {infected} infecté(s), {suspicious} suspect(s)")
+unanalyzed = sum(1 for v in results.values() if v["verdict"] == "NON_ANALYSE")
+print(f"[+] Corrélation terminée : {infected} infecté(s), {suspicious} suspect(s)"
+      + (f", {unanalyzed} non analysé(s)" if unanalyzed else ""))

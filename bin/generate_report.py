@@ -2,8 +2,8 @@
 """
 generate_report.py — Génère reports/report_<date>.html, le rapport réduit
 affiché sur la station (QWebEngineView) : nom de la clé, date et heure du
-scan, nombre de fichiers propres / suspects / infectés et liste des fichiers
-avec leur verdict, pour que l'opérateur sache quoi supprimer de la clé, précédés
+scan, nombre de fichiers propres / non analysables / suspects / infectés et liste des
+fichiers avec leur verdict, pour que l'opérateur sache quoi supprimer de la clé, précédés
 des avertissements qui limitent la portée du scan (scan_info.json, « warnings »).
 
 Le détail des outils (ClamAV, YARA, documents, archives), les hashes, les
@@ -35,7 +35,8 @@ scan_info = load_json("scan_info.json", {})
 
 infected = sum(1 for v in correlation.values() if v["verdict"] == "INFECTED")
 suspicious = sum(1 for v in correlation.values() if v["verdict"] == "SUSPICIOUS")
-clean = len(correlation) - infected - suspicious
+unanalyzed = sum(1 for v in correlation.values() if v["verdict"] == "NON_ANALYSE")
+clean = sum(1 for v in correlation.values() if v["verdict"] == "CLEAN")
 
 # Nom de la clé : nom de volume, sinon fabricant + modèle, sinon périphérique
 device = scan_info.get("device", {})
@@ -52,10 +53,12 @@ except (KeyError, ValueError):
 date_file = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
 path = f"{REPORTS}/report_{date_file}.html"
 
-verdict_colors = {"INFECTED": STATUS_RED, "SUSPICIOUS": STATUS_ORANGE, "CLEAN": STATUS_GREEN}
-verdict_labels = {"INFECTED": "Infecté", "SUSPICIOUS": "Suspect", "CLEAN": "Propre"}
+verdict_colors = {"INFECTED": STATUS_RED, "SUSPICIOUS": STATUS_ORANGE,
+                  "NON_ANALYSE": CHU_BLUE_DARK, "CLEAN": STATUS_GREEN}
+verdict_labels = {"INFECTED": "Infecté", "SUSPICIOUS": "Suspect",
+                  "NON_ANALYSE": "Ne peut être analysé", "CLEAN": "Propre"}
 # Infectés puis suspects en tête de liste : ce sont eux que l'opérateur supprime
-verdict_order = {"INFECTED": 0, "SUSPICIOUS": 1, "CLEAN": 2}
+verdict_order = {"INFECTED": 0, "SUSPICIOUS": 1, "NON_ANALYSE": 2, "CLEAN": 3}
 
 # Logo encodé en base64 pour un rendu fiable en file:// (indépendant du navigateur)
 logo_html = ""
@@ -66,7 +69,7 @@ if os.path.exists(LOGO_PATH):
 
 rows = ""
 for filepath, v in sorted(correlation.items(),
-                          key=lambda item: (verdict_order.get(item[1]["verdict"], 3), item[0])):
+                          key=lambda item: (verdict_order.get(item[1]["verdict"], 4), item[0])):
     color = verdict_colors.get(v["verdict"], CHU_TEXT)
     label = verdict_labels.get(v["verdict"], v["verdict"])
     rows += f"""
@@ -79,6 +82,18 @@ if not rows:
 
 # Avertissements du scan (ex. règles YARA non recompilées), posés par l'interface
 warnings_html = "".join(f'<div class="warning">{esc(w)}</div>' for w in scan_info.get("warnings", []))
+
+unanalyzed_stat = unanalyzed_note = ""
+if unanalyzed:
+    unanalyzed_stat = f"""
+        <div class="stat">
+            <div class="value" style="color:{CHU_BLUE_DARK}">{unanalyzed}</div>
+            <div class="label">Non analysables</div>
+        </div>"""
+    unanalyzed_note = f"""
+    <div class="note"><strong>Ne peut être analysé :</strong> la station n'a pas réussi à lire
+    {unanalyzed} fichier(s) (protégé par mot de passe, abîmé, trop gros ou format trop ancien). Rien de
+    suspect n'y a été trouvé, mais leur contenu n'est pas vérifié : ne les ouvrir que si leur origine est sûre.</div>"""
 
 html_content = f"""<!DOCTYPE html>
 <html lang="fr">
@@ -159,7 +174,7 @@ html_content = f"""<!DOCTYPE html>
             font-size: 13px;
             word-break: break-all;
         }}
-        td:last-child {{ width: 110px; }}
+        td:last-child {{ width: 180px; }}
         tr:last-child td {{ border-bottom: none; }}
         .verdict-pill {{
             display: inline-block;
@@ -176,6 +191,15 @@ html_content = f"""<!DOCTYPE html>
             border-radius: 8px;
             padding: 10px 14px;
             margin-bottom: 14px;
+            font-size: 13px;
+        }}
+        .note {{
+            background: {CHU_SURFACE};
+            border: 1px solid {CHU_BORDER};
+            border-left: 5px solid {CHU_BLUE_DARK};
+            border-radius: 8px;
+            padding: 10px 14px;
+            margin-top: 14px;
             font-size: 13px;
         }}
         footer {{
@@ -206,7 +230,7 @@ html_content = f"""<!DOCTYPE html>
         <div class="stat">
             <div class="value" style="color:{STATUS_GREEN}">{clean}</div>
             <div class="label">Propres</div>
-        </div>
+        </div>{unanalyzed_stat}
         <div class="stat">
             <div class="value" style="color:{STATUS_ORANGE}">{suspicious}</div>
             <div class="label">Suspects</div>
@@ -216,6 +240,7 @@ html_content = f"""<!DOCTYPE html>
             <div class="label">Infectés</div>
         </div>
     </div>
+    {unanalyzed_note}
 
     <h2>Fichiers</h2>
     <table>

@@ -56,13 +56,14 @@ détection ; l'opérateur obtient un verdict clair et sait s'il peut utiliser la
 2. La clé apparaît dans la liste des périphériques (détection automatique).
 3. Il clique sur **Lancer le scan** ; une barre de progression suit les étapes de l'analyse
    (le scan peut être annulé à tout moment).
-4. Un rapport s'affiche : nom de la clé, date, nombre de fichiers propres, suspects et
-   infectés, et la liste des fichiers avec leur verdict.
+4. Un rapport s'affiche : nom de la clé, date, nombre de fichiers propres, non
+   analysables, suspects et infectés, et la liste des fichiers avec leur verdict.
 
 | Verdict | Signification | Que faire ? |
 |:---:|---|---|
 | 🟢 **PROPRE** | Aucun outil n'a rien détecté. | La clé peut être utilisée. |
-| 🟠 **SUSPECT** | Un élément inhabituel a été repéré (macro dangereuse, PDF avec JavaScript, archive protégée par mot de passe, nom de fichier trompeur, script, image disque, partition chiffrée, fichier impossible à analyser…). | Ne pas ouvrir le fichier ; le faire vérifier par l'équipe sécurité. |
+| 🔵 **NE PEUT ÊTRE ANALYSÉ** | La station n'a pas réussi à lire le fichier (document protégé par mot de passe, fichier abîmé, trop gros, format trop ancien…). Rien de suspect n'a été trouvé, mais son contenu n'est pas vérifié. | N'ouvrir le fichier que si son origine est sûre ; en cas de doute, demander à l'équipe sécurité. |
+| 🟠 **SUSPECT** | Un élément inhabituel a été repéré (macro dangereuse, PDF avec JavaScript, archive protégée par mot de passe, nom de fichier trompeur, script, image disque, partition chiffrée…). | Ne pas ouvrir le fichier ; le faire vérifier par l'équipe sécurité. |
 | 🔴 **INFECTÉ** | Un virus connu a été identifié par l'antivirus. | Ne pas utiliser la clé ; supprimer le fichier et prévenir l'équipe sécurité. |
 
 **Ce que la station garantit :**
@@ -75,7 +76,7 @@ détection ; l'opérateur obtient un verdict clair et sait s'il peut utiliser la
 - Les fichiers suspects ou infectés sont **copiés en quarantaine** sur la station (en lecture
   seule) pour analyse ; c'est l'opérateur qui les supprime lui-même de la clé.
 - En cas de doute, la station **signale plutôt que de laisser passer** : un fichier que les
-  outils ne savent pas analyser est marqué suspect, il ne passe jamais en silence.
+  outils ne savent pas lire est affiché « Ne peut être analysé », jamais « Propre ».
 - Chaque scan, même annulé ou en erreur, est **tracé** dans le dashboard.
 
 ### Le dashboard de traçabilité
@@ -203,6 +204,10 @@ toutes la même forme : `{ "chemin/relatif": ["FLAG", ...] }`. Exemples de flags
 `EXECUTABLE_DEGUISE:*`, `ARCHIVE_PASSWORD_PROTECTED`, `OFFICE_PARSE_ERROR:*`,
 `FICHIER_SPECIAL:LIEN_SYMBOLIQUE`, `PARTITION_ILLISIBLE`.
 
+**Fichiers techniques d'Office et de macOS** : `~$rapport.docx` (créé par Office quand un document
+est ouvert) et `._rapport.docx` (ajouté par un Mac) ne sont pas des documents. Ils sont reconnus à
+leur contenu, pas à leur nom, et restent analysés par ClamAV et YARA.
+
 **Fichiers trompeurs ou dangereux**, suspects d'après leur nom :
 
 | Flag | Cas |
@@ -231,8 +236,8 @@ jour apporte une règle invalide, la dernière version compilée valide est util
 avertissement dans le rapport et dans le dashboard ; sans version valide, le scan échoue.
 
 **Limites de ClamAV** (`bin/clamav_limites.py`, communes à `clamd` et à `clamscan`) : 500 Mo par
-fichier, 1000 Mo de contenu décompressé, 10 min par fichier. Au-delà, le fichier est signalé
-suspect. L'interface n'utilise `clamd` que si `clamd.conf` contient ces valeurs.
+fichier, 1000 Mo de contenu décompressé, 10 min par fichier. Au-delà, le fichier « ne peut
+être analysé ». L'interface n'utilise `clamd` que si `clamd.conf` contient ces valeurs.
 
 **Noms de fichiers non UTF-8** : ils sont analysés comme les autres, et affichés avec leurs octets
 invalides sous la forme `\xE9` dans le rapport et le dashboard.
@@ -244,9 +249,13 @@ invalides sous la forme `\xE9` dans le rapport et le dashboard.
 | Condition | Verdict |
 |---|:---:|
 | Détection ClamAV par signature | 🔴 `INFECTED` |
-| Détection ClamAV `Heuristics.*`, erreur d'analyse ou aucune réponse de ClamAV (`ERREUR:*`) | 🟠 `SUSPICIOUS` |
-| Correspondance YARA, flag document, archive ou fichier spécial, clé mal éjectée, partition illisible | 🟠 `SUSPICIOUS` |
+| Détection ClamAV `Heuristics.*`, correspondance YARA, flag document, archive ou fichier spécial, clé mal éjectée, partition illisible | 🟠 `SUSPICIOUS` |
+| Seulement des résultats de `UNREADABLE_FLAGS` (`bin/common.py`) : erreur ou aucune réponse de ClamAV (`ERREUR:*`), fichier trop gros, PDF ou document Office protégé par mot de passe, document ou archive abîmé, format non reconnu, fichier illisible | 🔵 `NON_ANALYSE` |
 | Aucun des cas ci-dessus | 🟢 `CLEAN` |
+
+Une clé dont un fichier est `NON_ANALYSE` n'est pas affichée « PROPRE », mais aucune alerte n'est
+envoyée et le fichier n'est pas copié en quarantaine. Une archive protégée par mot de passe reste
+suspecte : c'est un moyen courant de cacher un virus à l'antivirus.
 
 Les flags **informatifs** (`INFO_FLAGS` dans `bin/common.py`) sont affichés « (info) » dans le
 dashboard sans changer le verdict : `MACRO_AUTOEXEC` (macro lancée à l'ouverture, courante dans les

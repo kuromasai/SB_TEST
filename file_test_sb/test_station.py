@@ -417,7 +417,7 @@ class Point08GrosFichiers(Banc):
         worker._run_pipeline()
         verdicts = {k: v["verdict"] for k, v in json.loads(lire(f"{LOGS}/correlation.json")).items()}
         self.assertEqual(verdicts, {"sain_30Mo.bin": "CLEAN", "virus_30Mo.bin": "INFECTED", "sain_110Mo.bin": "CLEAN",
-                                    "trop_gros_501Mo.bin": "SUSPICIOUS", "trop_gros_3Go.bin": "SUSPICIOUS"})
+                                    "trop_gros_501Mo.bin": "NON_ANALYSE", "trop_gros_3Go.bin": "NON_ANALYSE"})
 
     def test_clamscan(self):
         self.verifier()

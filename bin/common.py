@@ -74,6 +74,23 @@ YARA_RULE_REPOS = [
 # - EXECUTABLE : programme qui ne cache pas sa nature.
 INFO_FLAGS = {"MACRO_AUTOEXEC", "PDF_AUTO_ACTION", "EXECUTABLE"}
 
+# Début des résultats qui disent « la station n'a pas su lire ce fichier », sans rien
+# de suspect en eux-mêmes : seuls, ils donnent le verdict NON_ANALYSE (« Ne peut être
+# analysé »), jamais CLEAN. Une archive protégée par mot de passe n'y est pas : elle
+# reste suspecte, c'est un moyen courant de cacher un virus à l'antivirus. De même pour
+# des archives imbriquées à l'excès (Heuristics.Limits.Exceeded.MaxRecursion).
+UNREADABLE_FLAGS = (
+    "ERREUR:",                                   # ClamAV : erreur ou aucune réponse
+    "Heuristics.Limits.Exceeded.MaxFileSize",    # ClamAV : trop gros
+    "Heuristics.Limits.Exceeded.MaxScanSize",
+    "Heuristics.Limits.Exceeded.MaxScanTime",
+    "Heuristics.Limits.Exceeded.MaxFiles",
+    "Heuristics.Encrypted.PDF",                  # PDF protégé par mot de passe
+    "OFFICE_MOT_DE_PASSE", "OFFICE_PARSE_ERROR", "RTF_PARSE_ERROR", "PDF_READ_ERROR",
+    "ARCHIVE_CORRUPTED_OR_INVALID", "ARCHIVE_READ_ERROR", "ARCHIVE_TYPE_NOT_ANALYZED",
+    "FICHIER_ILLISIBLE", "DOSSIER_ILLISIBLE",
+)
+
 # Un nom de fichier Linux est une suite d'octets, pas forcément de l'UTF-8 (clé
 # ext4 écrite par un vieux système…). Python garde les octets invalides sous une
 # forme spéciale (« surrogateescape ») : on la conserve dans les JSON et entre les
@@ -108,6 +125,52 @@ def is_regular_file(abs_path):
         return stat.S_ISREG(os.lstat(abs_path).st_mode)
     except OSError:
         return False
+
+
+def is_office_lock(data):
+    """Fichier « ~$rapport.docx » qu'Office crée à l'ouverture d'un document et oublie
+    parfois sur la clé : 162 ou 165 octets, le nom de l'utilisateur écrit deux fois
+    (un octet par caractère, puis deux), chaque fois précédé de sa longueur."""
+    if len(data) not in (162, 165) or not 1 <= data[0] <= 53:
+        return False
+    length = data[0]
+    for pos in (54, 55):
+        if data[pos:pos + 2] == bytes([length, 0]):
+            name = data[pos + 2:pos + 2 + 2 * length].decode("utf-16-le", "replace")
+            return len(name) == length and name.isprintable()
+    return False
+
+
+def is_apple_double(data, size):
+    """Fichier « ._rapport.docx » qu'un Mac ajoute à côté de chaque fichier : en-tête
+    AppleDouble, puis une table (type, position, taille) qui doit tenir dans le fichier."""
+    if data[:8] != b"\x00\x05\x16\x07\x00\x02\x00\x00":
+        return False
+    count = int.from_bytes(data[24:26], "big")
+    table = data[26:26 + 12 * count]
+    if not 1 <= count <= 15 or len(table) != 12 * count:
+        return False
+    for i in range(0, len(table), 12):
+        kind, offset, length = (int.from_bytes(table[j:j + 4], "big") for j in (i, i + 4, i + 8))
+        if not 1 <= kind <= 15 or offset < 26 + len(table) or offset + length > size:
+            return False
+    return True
+
+
+def is_companion_file(abs_path):
+    """Vrai pour un petit fichier technique créé par Office ou macOS, qui porte
+    l'extension d'un document sans en être un. Le nom ne suffit pas : le contenu est
+    vérifié, sinon il suffirait de renommer un fichier pour le faire ignorer."""
+    name = os.path.basename(abs_path)
+    if not name.startswith(("~$", "._")):
+        return False
+    try:
+        with open(abs_path, "rb") as f:
+            data = f.read(4096)
+            size = os.fstat(f.fileno()).st_size
+    except OSError:
+        return False
+    return is_office_lock(data) if name.startswith("~$") else is_apple_double(data, size)
 
 
 def load_json(name, default=None):

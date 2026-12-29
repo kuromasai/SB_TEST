@@ -20,6 +20,7 @@ import struct
 import subprocess
 import sys
 import unittest
+import zipfile
 import zlib
 
 import generer_fichiers_test as jeu
@@ -134,8 +135,103 @@ class Point21FichiersTrompeurs(Detection):
         self.assertGreater(len(fichiers), 35)
         resultats = self.analyser(fichiers)
         self.assertEqual({k: v for k, (v, _) in resultats.items()},
-                         {k: "CLEAN" if k.startswith("propre/") or k == "suspect/macro_autoexec.doc" else "SUSPICIOUS"
+                         {k: "CLEAN" if k.startswith("propre/") or k == "suspect/macro_autoexec.doc"
+                          else "NON_ANALYSE" if k.startswith("non_analysable/") else "SUSPICIOUS"
                           for k in fichiers})
+
+
+class NePeutEtreAnalyse(Detection):
+    """Un fichier que la station ne sait pas lire n'est ni suspect, ni propre."""
+    ABIME = b"PK\x03\x04" + b"\0" * 10 + b"donnees tronquees"
+
+    def docx_chiffre(self):
+        import io
+        from msoffcrypto.format.ooxml import OOXMLFile
+        clair, chiffre = io.BytesIO(), io.BytesIO()
+        with zipfile.ZipFile(clair, "w") as z:
+            z.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/'
+                       'package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>')
+            z.writestr("word/document.xml", "<w/>")
+        clair.seek(0)
+        OOXMLFile(clair).encrypt("secret", chiffre)
+        return clair.getvalue(), chiffre.getvalue()
+
+    def ecran(self):
+        fenetre = sb.StationBlanche()
+        self.addCleanup(fenetre.usb_timer.stop)
+        fenetre.worker = self.worker
+        fenetre._on_done(f"{BASE}/reports/x.html")
+        return fenetre.status_label.text(), fenetre.status_label.styleSheet()
+
+    def test_fichiers_illisibles(self):
+        clair, chiffre = self.docx_chiffre()
+        resultats = self.analyser({
+            "abime.docx": self.ABIME, "abime.zip": self.ABIME, "abime.7z": b"7z\xbc\xaf\x27\x1c" + b"\1" * 40,
+            "protege.docx": chiffre, "clair.docx": clair, "sain.txt": "contenu normal",
+        })
+        self.assertEqual({k: v for k, (v, _) in resultats.items()}, {
+            "abime.docx": "NON_ANALYSE", "abime.zip": "NON_ANALYSE", "abime.7z": "NON_ANALYSE",
+            "protege.docx": "NON_ANALYSE", "clair.docx": "CLEAN", "sain.txt": "CLEAN"}, resultats)
+        self.assertEqual(resultats["protege.docx"][1], ["OFFICE_MOT_DE_PASSE"])
+        # Ni alerte ni « PROPRE » à l'écran, pas de copie en quarantaine
+        texte, style = self.ecran()
+        self.assertIn("4 fichier(s) ne peuvent être analysés", texte)
+        self.assertNotIn("PROPRE", texte)
+        self.assertNotIn("SUSPECT", texte)
+        self.assertIn(sb.CHU_BLUE_DARK, style)
+        self.assertIn("Ne peut être analysé", self.rapport)
+        self.assertIn("4 fichier(s)", self.rapport)
+        self.assertFalse([f for _, _, noms in os.walk(f"{BASE}/quarantine") for f in noms])
+        envoi = self.envoi()
+        self.assertEqual({f["path"]: f["verdict"] for f in envoi["files"]}["abime.docx"], "NON_ANALYSE")
+        self.assertTrue([w for w in envoi["warnings"] if w.startswith("4 fichier(s) n'ont pas pu")], envoi["warnings"])
+
+    def test_cle_propre_inchangee(self):
+        self.analyser({"sain.txt": "contenu normal"})
+        self.assertIn("PROPRE", self.ecran()[0])
+        self.assertNotIn("Ne peut être analysé", self.rapport)
+
+    def test_une_vraie_detection_l_emporte(self):
+        """Un fichier illisible où un outil a trouvé quelque chose reste suspect ou infecté."""
+        resultats = self.analyser({
+            "virus.docx": self.ABIME + VIRUS.encode(), "yara.docx": self.ABIME + VU_PAR_YARA.encode(),
+            "abime.docx.js": self.ABIME, "abime.zip": self.ABIME})
+        self.assertEqual({k: v for k, (v, _) in resultats.items()}, {
+            "virus.docx": "INFECTED", "yara.docx": "SUSPICIOUS", "abime.docx.js": "SUSPICIOUS",
+            "abime.zip": "NON_ANALYSE"}, resultats)
+        self.assertIn("INFECTÉ", self.ecran()[0])
+
+    def test_fichiers_techniques_d_office_et_de_macos(self):
+        verrou, mac = jeu.office_lock_bytes, jeu.apple_double_bytes()
+        resultats = self.analyser({
+            "~$rapport.docx": verrou(), "~$ancien.doc": verrou(), "~$budget.xlsx": verrou(165),
+            "~$cours.pptx": verrou(165, "Éloïse"), "a/~$x.docm": verrou(user="A"), "~$long.docx": verrou(user="n" * 52),
+            "._rapport.docx": mac, "._vieux.xls": mac, "._dossier.zip": mac, "._facture.pdf": mac, "._photo.jpg": mac,
+        })
+        self.assertEqual(resultats, {nom: ("CLEAN", []) for nom in resultats})
+        self.assertEqual(len(resultats), 11)
+
+    def test_nom_technique_mais_autre_contenu(self):
+        """Renommer un fichier en « ~$ » ou « ._ » ne le fait pas ignorer."""
+        verrou, mac = jeu.office_lock_bytes(), jeu.apple_double_bytes()
+        macro = 'Attribute VB_Name = "M"\r\nSub AutoOpen()\r\nShell "cmd"\r\nEnd Sub\r\n'
+        js = b"%PDF-1.4\n1 0 obj << /S /JavaScript /JS (x) >> endobj\n"
+        resultats = self.analyser({
+            "~$macro.doc": macro, "._macro.doc": macro, "~$abime.docx": self.ABIME, "._abime.docx": self.ABIME,
+            "~$virus.docx": verrou[:-len(VIRUS)] + VIRUS.encode(), "~$allonge.docx": verrou + b"x",
+            "~$prog.docx": jeu.mz_bytes(), "._prog.docx": jeu.mz_bytes(), "~$prog.exe.scr": jeu.mz_bytes(),
+            "._facture.pdf": mac[:200] + js, "._table.docx": mac[:30] + b"\xff" * 4 + mac[34:],
+            "rapport.docx": verrou, "mac.docx": mac, "._virus.docx": mac + VIRUS.encode(),
+            "._yara.docx": mac + VU_PAR_YARA.encode(),
+            # Archive placée derrière un vrai en-tête de macOS
+            "._cache.zip": mac + jeu.encrypted_zip_bytes("x.txt", b"x")})
+        self.assertEqual({k: v for k, (v, _) in resultats.items()}, {
+            "~$macro.doc": "SUSPICIOUS", "._macro.doc": "SUSPICIOUS", "~$abime.docx": "NON_ANALYSE",
+            "._abime.docx": "NON_ANALYSE", "~$virus.docx": "INFECTED", "~$allonge.docx": "NON_ANALYSE",
+            "~$prog.docx": "SUSPICIOUS", "._prog.docx": "SUSPICIOUS", "~$prog.exe.scr": "SUSPICIOUS",
+            "._facture.pdf": "SUSPICIOUS", "._table.docx": "NON_ANALYSE", "rapport.docx": "NON_ANALYSE",
+            "mac.docx": "NON_ANALYSE", "._virus.docx": "INFECTED", "._yara.docx": "SUSPICIOUS",
+            "._cache.zip": "SUSPICIOUS"}, resultats)
 
 
 class Point22Pdf(Detection):

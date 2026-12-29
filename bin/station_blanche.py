@@ -1241,12 +1241,17 @@ class StationBlanche(QMainWindow):
             corr = load_json("correlation.json")
             infected = sum(1 for v in corr.values() if v["verdict"] == "INFECTED")
             suspicious = sum(1 for v in corr.values() if v["verdict"] == "SUSPICIOUS")
+            unanalyzed = sum(1 for v in corr.values() if v["verdict"] == "NON_ANALYSE")
             if infected:
                 verdict = f"⚠ INFECTÉ — {infected} fichier(s)"
                 verdict_style = f"font-size:15px; font-weight:bold; color:{STATUS_RED}; padding:6px;"
             elif suspicious:
                 verdict = f"⚠ SUSPECT — {suspicious} fichier(s)"
                 verdict_style = f"font-size:15px; font-weight:bold; color:{STATUS_ORANGE}; padding:6px;"
+            elif unanalyzed:
+                # Ni alerte, ni « PROPRE » : le contenu de ces fichiers est inconnu
+                verdict = f"Rien de suspect — {unanalyzed} fichier(s) ne peuvent être analysés"
+                verdict_style = f"font-size:15px; font-weight:bold; color:{CHU_BLUE_DARK}; padding:6px;"
             else:
                 verdict = "✓ PROPRE"
                 verdict_style = f"font-size:15px; font-weight:bold; color:{STATUS_GREEN}; padding:6px;"

@@ -31,13 +31,17 @@ sur la station.
 | `propre/*` (sauf les deux lignes suivantes) | PROPRE | — |
 | `propre/programme.exe` | PROPRE | `EXECUTABLE (info)` — exécutable ordinaire |
 | `propre/pdf_page_ouverture.pdf` | PROPRE | `PDF_AUTO_ACTION (info)` — `/OpenAction` qui choisit seulement la page affichée |
+| `propre/~$rapport.docx`, `propre/~$budget.xlsx`, `propre/._rapport.docx` | PROPRE | — fichiers techniques d'Office et de macOS |
+| `non_analysable/archive_corrompue.zip` | NE PEUT ÊTRE ANALYSÉ | `ARCHIVE_CORRUPTED_OR_INVALID` |
+| `non_analysable/document_abime.docx` | NE PEUT ÊTRE ANALYSÉ | `OFFICE_PARSE_ERROR:*`, `ARCHIVE_CORRUPTED_OR_INVALID` |
+| `non_analysable/~$faux_temporaire.docx` | NE PEUT ÊTRE ANALYSÉ | `OFFICE_PARSE_ERROR:*` — nom d'un fichier temporaire d'Office, mais pas son contenu |
 | `infecte/eicar.com` | INFECTÉ | ClamAV + YARA |
 | `infecte/eicar_dans_zip.zip` | INFECTÉ | ClamAV (décompresse le zip) |
 | `infecte/dossier/tres/profond/eicar.txt` | INFECTÉ | ClamAV + YARA — **vérifie le scan récursif de YARA-X** |
 | `suspect/archive_mot_de_passe.zip` | SUSPECT | `ARCHIVE_PASSWORD_PROTECTED` (+ `Heuristics.Encrypted.Zip` côté ClamAV) |
 | `suspect/archive_mot_de_passe_eicar.zip` | SUSPECT | `ARCHIVE_PASSWORD_PROTECTED` — EICAR caché par le chiffrement |
 | `suspect/archive_mot_de_passe.7z` | SUSPECT | `ARCHIVE_PASSWORD_PROTECTED` |
-| `suspect/archive_corrompue.zip` | SUSPECT | `ARCHIVE_CORRUPTED_OR_INVALID` |
+
 | `suspect/pdf_javascript.pdf` | SUSPECT | `PDF_JAVASCRIPT`, `PDF_AUTO_ACTION` |
 | `suspect/pdf_obfusque.pdf` | SUSPECT | `PDF_JAVASCRIPT`, `PDF_AUTO_ACTION` (+ heuristique ClamAV probable) |
 | `suspect/pdf_launch.pdf` | SUSPECT | `PDF_AUTO_ACTION`, `PDF_LAUNCH_ACTION` |
@@ -54,7 +58,7 @@ sur la station.
 | `suspect/script.*` (js, jse, vbs, vbe, hta, ps1, bat, cmd, wsf) | SUSPECT | `SCRIPT:*` |
 | `suspect/image_disque.*` (iso, img, vhd, vhdx) | SUSPECT | `IMAGE_DISQUE:*` |
 | `propre/gros_fichier.bin` (option, 150 Mo) | PROPRE | — |
-| `suspect/tres_gros_fichier.bin` (option, 501 Mo) | SUSPECT | `Heuristics.Limits.Exceeded` (ClamAV, limite de 500 Mo) |
+| `non_analysable/tres_gros_fichier.bin` (option, 501 Mo) | NE PEUT ÊTRE ANALYSÉ | `Heuristics.Limits.Exceeded` (ClamAV, limite de 500 Mo) |
 | `suspect/lien_vers_etc_passwd` (ext4) | SUSPECT | `FICHIER_SPECIAL:LIEN_SYMBOLIQUE` — jamais suivi ni copié |
 | `suspect/tube_fifo` (ext4) | SUSPECT | `FICHIER_SPECIAL:FIFO` — le scan ne doit pas bloquer |
 
@@ -85,7 +89,7 @@ vérifier qu'un test échoue bien sans la correction.
 ## Test automatique de la détection
 
 `sudo python3 file_test_sb/test_detection.py` vérifie ce qui est signalé et ce qui ne doit pas
-l'être : noms trompeurs, scripts, images disque, PDF (données compressées, JavaScript caché), clés à
+l'être : fichiers que la station ne sait pas lire, noms trompeurs, scripts, images disque, PDF (données compressées, JavaScript caché), clés à
 plusieurs partitions (chiffrées BitLocker ou LUKS, vides, logiques, mal éjectées). Mêmes besoins que
 `test_station.py`, plus le paquet `fdisk`. `SB_SOURCE` fonctionne aussi.
 

@@ -19,7 +19,7 @@ import zipfile
 
 import magic
 
-from common import MOUNT, is_regular_file, load_json, write_json
+from common import MOUNT, is_companion_file, is_regular_file, load_json, write_json
 
 ZIP_MIMES = {"application/zip", "application/java-archive"}
 SEVENZIP_MIMES = {"application/x-7z-compressed"}
@@ -125,6 +125,10 @@ def main():
         else:
             continue
 
+        # « ._dossier.zip » d'un Mac : pas une archive, donc pas une archive abîmée. Si une
+        # archive protégée a pu y être lue, c'en est bien une : elle reste signalée.
+        if "ARCHIVE_PASSWORD_PROTECTED" not in flags and is_companion_file(abs_path):
+            continue
         if flags:
             results[rel_path] = flags
 

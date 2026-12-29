@@ -6,7 +6,7 @@ logs/clamav.json : { "chemin/relatif": "OK" | "<signature>" | "ERREUR:<message>"
 Les lignes d'erreur (« Access denied », « lstat() failed »…) sont conservées :
 un fichier que ClamAV n'a pas pu lire ne doit pas finir « OK » par défaut.
 Un fichier sans aucune réponse est absent de clamav.json : correlate.py le
-marque suspect.
+marque « ne peut être analysé ».
 """
 from common import MOUNT, load_json, rel_path, write_json, LOGS
 
