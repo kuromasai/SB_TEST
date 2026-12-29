@@ -28,7 +28,7 @@ from common import (
 CLAMAV_MAX_PATH = 1000
 
 # Entrée ajoutée à l'inventaire quand le journal de la clé n'a pas pu être relu
-# (cf ScanWorker._monter) : des fichiers récents peuvent être invisibles, la clé
+# (cf ScanWorker._mount) : des fichiers récents peuvent être invisibles, la clé
 # ne doit donc pas finir « PROPRE ».
 UNREAD_JOURNAL = "(clé mal éjectée : des fichiers récents peuvent manquer)"
 
@@ -79,8 +79,13 @@ def yara_path(full_path, index):
 
 
 shutil.rmtree(YARA_LINKS, ignore_errors=True)
-if load_json("scan_info.json", {}).get("unread_journal"):
-    flag(UNREAD_JOURNAL, "JOURNAL_NON_LU", "NON CALCULÉ")
+scan_info = load_json("scan_info.json", {})
+for folder in scan_info.get("unread_journal", []):
+    flag(os.path.join(folder, UNREAD_JOURNAL), "JOURNAL_NON_LU", "NON CALCULÉ")
+# Même principe pour une partition que la station n'a pas pu ouvrir (chiffrée…)
+for partition in scan_info.get("unreadable_partitions", []):
+    flag(f"(partition {os.path.basename(partition['name'])} non analysée : {partition['reason']})",
+         "PARTITION_ILLISIBLE", "NON CALCULÉ")
 
 for root, dirnames, filenames in os.walk(MOUNT, onerror=on_walk_error):
     # os.walk ne suit pas les liens vers des dossiers : on les signale

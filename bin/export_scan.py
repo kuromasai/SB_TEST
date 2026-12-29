@@ -94,11 +94,6 @@ for repo in signatures["yara"]:
 
 device = scan_info.get("device", {})
 partitions = scan_info.get("disk_partitions", [])
-if len(partitions) > 1:
-    warnings.append(
-        f"La clé contient {len(partitions)} partitions ({', '.join(partitions)}) : "
-        f"seule {device.get('name', '?')} a été analysée dans ce scan."
-    )
 if quarantine.get("errors"):
     warnings.append(f"{quarantine['errors']} fichier(s) n'ont pas pu être copiés en quarantaine.")
 if args.statut != "TERMINE" and correlation:

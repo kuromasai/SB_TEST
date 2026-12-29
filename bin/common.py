@@ -7,6 +7,7 @@ donc bin/ est dans sys.path et `import common` fonctionne sans configuration.
 import configparser
 import json
 import os
+import re
 import socket
 import stat
 import subprocess
@@ -64,10 +65,14 @@ YARA_RULE_REPOS = [
 
 
 # Flags de détecteurs purement informatifs : affichés dans le rapport, sans
-# effet sur le verdict. Une macro lancée à l'ouverture est courante dans les
-# classeurs métier ; seule la combinaison « lancée à l'ouverture + écrit un
-# fichier ou lance un programme » (MACRO_SUSPICIOUS) rend le fichier suspect.
-INFO_FLAGS = {"MACRO_AUTOEXEC"}
+# effet sur le verdict.
+# - MACRO_AUTOEXEC : une macro lancée à l'ouverture est courante dans les
+#   classeurs métier ; seule la combinaison « lancée à l'ouverture + écrit un
+#   fichier ou lance un programme » (MACRO_SUSPICIOUS) rend le fichier suspect.
+# - PDF_AUTO_ACTION : /OpenAction sert le plus souvent à choisir la page affichée ;
+#   JavaScript, /Launch… ont leur propre flag, qui rend le fichier suspect.
+# - EXECUTABLE : programme qui ne cache pas sa nature.
+INFO_FLAGS = {"MACRO_AUTOEXEC", "PDF_AUTO_ACTION", "EXECUTABLE"}
 
 # Un nom de fichier Linux est une suite d'octets, pas forcément de l'UTF-8 (clé
 # ext4 écrite par un vieux système…). Python garde les octets invalides sous une
@@ -79,9 +84,16 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="surrogateescape")
 
 
+# Caractères qui changent le sens d'affichage du texte : « facture<U+202E>fdp.exe »
+# s'affiche « factureexe.pdf ». Rendus visibles, sinon l'opérateur serait trompé.
+_BIDI_CONTROLS = re.compile("[\u202a-\u202e\u2066-\u2069]")
+
+
 def affichable(text):
-    """Texte toujours valide en UTF-8 : un octet invalide devient « \\xE9 »."""
-    return text.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+    """Texte toujours valide en UTF-8 : un octet invalide devient « \\xE9 », un
+    caractère qui inverse l'affichage « \\u202e »."""
+    text = text.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+    return _BIDI_CONTROLS.sub(lambda m: f"\\u{ord(m.group()):04x}", text)
 
 
 def rel_path(abs_path):

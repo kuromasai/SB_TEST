@@ -62,7 +62,7 @@ détection ; l'opérateur obtient un verdict clair et sait s'il peut utiliser la
 | Verdict | Signification | Que faire ? |
 |:---:|---|---|
 | 🟢 **PROPRE** | Aucun outil n'a rien détecté. | La clé peut être utilisée. |
-| 🟠 **SUSPECT** | Un élément inhabituel a été repéré (macro dangereuse, PDF avec JavaScript, archive protégée par mot de passe, exécutable déguisé, fichier impossible à analyser…). | Ne pas ouvrir le fichier ; le faire vérifier par l'équipe sécurité. |
+| 🟠 **SUSPECT** | Un élément inhabituel a été repéré (macro dangereuse, PDF avec JavaScript, archive protégée par mot de passe, nom de fichier trompeur, script, image disque, partition chiffrée, fichier impossible à analyser…). | Ne pas ouvrir le fichier ; le faire vérifier par l'équipe sécurité. |
 | 🔴 **INFECTÉ** | Un virus connu a été identifié par l'antivirus. | Ne pas utiliser la clé ; supprimer le fichier et prévenir l'équipe sécurité. |
 
 **Ce que la station garantit :**
@@ -70,6 +70,8 @@ détection ; l'opérateur obtient un verdict clair et sait s'il peut utiliser la
 - **La clé n'est jamais modifiée** : elle est protégée en écriture par le noyau puis montée en
   lecture seule, sans possibilité d'exécuter quoi que ce soit dessus.
 - **Seules les clés USB sont proposées** : un disque interne n'est ni affiché, ni démonté.
+- **Toute la clé est analysée** : si elle a plusieurs partitions, elles le sont toutes en un seul
+  scan. Une partition illisible (chiffrée par exemple) rend la clé suspecte.
 - Les fichiers suspects ou infectés sont **copiés en quarantaine** sur la station (en lecture
   seule) pour analyse ; c'est l'opérateur qui les supprime lui-même de la clé.
 - En cas de doute, la station **signale plutôt que de laisser passer** : un fichier que les
@@ -158,12 +160,16 @@ automatiquement vers l'équipe sécurité dès qu'un fichier infecté est reçu.
 <sub>Source modifiable : [`docs/schemas/pipeline_scan.drawio`](docs/schemas/pipeline_scan.drawio).</sub>
 
 `bin/station_blanche.py` est l'interface (PyQt5) et l'orchestrateur. Il interroge `lsblk`
-toutes les 2 s pour détecter les partitions USB. Au lancement d'un scan, un `ScanWorker`
+toutes les 2 s pour détecter les clés USB. Au lancement d'un scan, un `ScanWorker`
 (QThread) :
 
 1. vide les anciens fichiers de `logs/`, écrit `scan_info.json` (clé, opérateur, partitions),
-   démonte tout montage automatique, protège la partition en écriture (`blockdev --setro`,
-   état d'origine remis à la fin) puis la monte dans `mount/` avec `ro,nosuid,nodev,noexec`.
+   démonte tout montage automatique, protège la clé en écriture (`blockdev --setro`, état
+   d'origine remis à la fin) puis la monte dans `mount/` avec `ro,nosuid,nodev,noexec`. Si la clé
+   a plusieurs partitions, chacune est montée dans un sous-dossier (`mount/partition2_DATA/`), qui
+   apparaît au début du chemin des fichiers dans le rapport. Une partition illisible (BitLocker,
+   LUKS, format inconnu) est ajoutée à l'inventaire comme élément suspect ; si aucune n'est
+   lisible, le scan est en erreur.
    Le journal d'une clé mal éjectée n'est pas rejoué (`noload` / `norecovery`), car cela
    écrirait dessus : des fichiers récents peuvent donc être invisibles, et la clé est
    signalée suspecte ;
@@ -184,7 +190,7 @@ par leur **chemin relatif à `mount/`**, qui sert de clé de jointure.
 | 2 | ClamAV | `clamdscan --fdpass` si le démon répond, sinon `clamscan` (alertes fichiers trop gros et chiffrés activées), sur la liste des fichiers de l'inventaire : une réponse est exigée pour chacun | `clamav.log`, `clamav.exitcode` |
 | 3 | Vérif. archives | `scan_archives.py` (zip, 7z, rar : archives protégées, corrompues, non analysables) | `archives.json` |
 | 4 | YARA-X | `yr scan --scan-list --compiled-rules` sur la liste de l'inventaire (règles compilées et mises en cache) | `yara.ndjson`, `yara.exitcode` |
-| 5 | Analyse documents | `scan_docs.py` : oletools / mraptor (Office), rtfobj (RTF), mots-clés PDF, exécutables déguisés | `docs.json` |
+| 5 | Analyse documents | `scan_docs.py` : oletools / mraptor (Office), rtfobj (RTF), mots-clés PDF, noms trompeurs, scripts, raccourcis, images disque, exécutables | `docs.json` |
 | 6 | Parsing | `parse_clamav.py`, `parse_yara.py` | `clamav.json`, `yara.json` |
 | 7 | Corrélation | `correlate.py` | `correlation.json` |
 | 8 | Quarantaine | `quarantine.py` | copies en lecture seule (0400) dans `quarantine/<scan_id>/`, `quarantine.json` |
@@ -195,7 +201,24 @@ Les sorties des détecteurs (`yara.json`, `docs.json`, `archives.json`, `special
 toutes la même forme : `{ "chemin/relatif": ["FLAG", ...] }`. Exemples de flags :
 `MACRO_SUSPICIOUS`, `PDF_JAVASCRIPT`, `PDF_LAUNCH_ACTION`, `RTF_EQUATION_EDITOR`,
 `EXECUTABLE_DEGUISE:*`, `ARCHIVE_PASSWORD_PROTECTED`, `OFFICE_PARSE_ERROR:*`,
-`FICHIER_SPECIAL:LIEN_SYMBOLIQUE`.
+`FICHIER_SPECIAL:LIEN_SYMBOLIQUE`, `PARTITION_ILLISIBLE`.
+
+**Fichiers trompeurs ou dangereux**, suspects d'après leur nom :
+
+| Flag | Cas |
+|---|---|
+| `DOUBLE_EXTENSION` | Programme ou script qui se fait passer pour un document (`facture.pdf.exe`) |
+| `NOM_INVERSE` | Caractère U+202E, qui inverse la fin du nom à l'écran ; affiché `\u202e` dans le rapport et le dashboard |
+| `RACCOURCI_WINDOWS` | `.lnk` |
+| `AUTORUN_INF` | `autorun.inf` |
+| `SCRIPT:*` | `.js`, `.vbs`, `.hta`, `.ps1`, `.bat`, `.cmd`, `.wsf` |
+| `IMAGE_DISQUE:*` | `.iso`, `.img`, `.vhd`, `.vhdx` |
+
+**PDF** : JavaScript, `/Launch`, pièce jointe, contenu Flash ou 3D (`/RichMedia`) et actions `/AA`
+rendent le fichier suspect. Une action à l'ouverture (`/OpenAction`) seule est informative : elle
+sert surtout à choisir la page affichée. Elle redevient suspecte (`PDF_REMOTE_ACTION`) si le PDF
+contient aussi une action vers un autre fichier ou un serveur (`/GoToR`, `/GoToE`, `/SubmitForm`,
+`/ImportData`). Les mots-clés qui apparaissent par hasard dans des données compressées sont ignorés.
 
 **Règles YARA** : deux jeux publics sont clonés à l'installation dans `yara_rules/`
 ([Neo23x0/signature-base](https://github.com/Neo23x0/signature-base) et
@@ -221,12 +244,13 @@ invalides sous la forme `\xE9` dans le rapport et le dashboard.
 |---|:---:|
 | Détection ClamAV par signature | 🔴 `INFECTED` |
 | Détection ClamAV `Heuristics.*`, erreur d'analyse ou aucune réponse de ClamAV (`ERREUR:*`) | 🟠 `SUSPICIOUS` |
-| Correspondance YARA, flag document, archive ou fichier spécial, clé mal éjectée | 🟠 `SUSPICIOUS` |
+| Correspondance YARA, flag document, archive ou fichier spécial, clé mal éjectée, partition illisible | 🟠 `SUSPICIOUS` |
 | Aucun des cas ci-dessus | 🟢 `CLEAN` |
 
-Les flags **informatifs** (`INFO_FLAGS` dans `bin/common.py`, par exemple `MACRO_AUTOEXEC` :
-macro lancée à l'ouverture, courante dans les classeurs métier du CHU) sont affichés
-« (info) » sans changer le verdict. Seul `MACRO_SUSPICIOUS` (macro lancée à l'ouverture
+Les flags **informatifs** (`INFO_FLAGS` dans `bin/common.py`) sont affichés « (info) » dans le
+dashboard sans changer le verdict : `MACRO_AUTOEXEC` (macro lancée à l'ouverture, courante dans les
+classeurs métier du CHU), `PDF_AUTO_ACTION` (`/OpenAction` seul) et `EXECUTABLE` (programme
+ordinaire, qui ne cache pas sa nature). Pour les macros, seul `MACRO_SUSPICIOUS` (macro lancée à l'ouverture
 **et** qui écrit un fichier ou lance un programme) rend un document suspect.
 
 ### Envoi au dashboard
@@ -289,7 +313,7 @@ Station_blanche/                      → déployé dans /opt/station-blanche
 │   ├── clamav_limites.py             limites d'analyse de ClamAV (clamd et clamscan)
 │   ├── list_files.py                 inventaire + SHA-256
 │   ├── scan_archives.py              vérification des archives
-│   ├── scan_docs.py                  analyse Office / RTF / PDF / exécutables déguisés
+│   ├── scan_docs.py                  analyse Office / RTF / PDF, fichiers trompeurs ou dangereux
 │   ├── parse_clamav.py, parse_yara.py
 │   ├── correlate.py                  verdict par fichier
 │   ├── quarantine.py                 copie des fichiers suspects / infectés
@@ -465,6 +489,8 @@ YARA > 30 jours), qui n'a pas donné signe de vie depuis 24 h (« en retard ») 
 | Le navigateur affiche un avertissement de sécurité | Certificat du dashboard non importé dans les autorités racines du poste Windows |
 | « Station Blanche est déjà ouverte » | Une autre fenêtre est ouverte (éventuellement réduite) |
 | « Clé mal éjectée » | Clé retirée sans éjection : la rebrancher sur son poste d'origine, l'éjecter, puis relancer le scan |
+| « Partition … non analysée » | Partition chiffrée (BitLocker, LUKS) ou format inconnu : la station ne peut pas la lire, la clé reste suspecte même si le reste est propre |
+| « Aucune partition lisible » | Clé entièrement chiffrée ou non formatée : rien n'a été analysé |
 | « Règles YARA invalides » | Règle publiée avec une erreur : relancer `update_signatures.sh` plus tard ; en attendant, la version précédente est utilisée |
 | « clamd ignoré » dans le log | `clamd.conf` n'a pas les limites attendues : relancer l'installeur (le scan se fait avec `clamscan`, plus lent) |
 | Clé absente de la liste | Seuls les périphériques USB sont proposés |

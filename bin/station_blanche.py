@@ -75,10 +75,26 @@ NO_JOURNAL_OPTIONS = {
     "f2fs": "norecovery", "btrfs": "rescue=nologreplay",
 }
 
+# FAT : noms de fichiers en UTF-8. Selon le noyau, un caractère inconnu serait sinon
+# lu « ? » (nom trompeur non détecté, fichier impossible à ouvrir).
+FS_OPTIONS = {"vfat": "utf8=1"}
+
 # Un disque USB monté à l'un de ces endroits est celui du système : jamais proposé
 SYSTEM_MOUNTPOINTS = {"/", "/boot", "/boot/efi", "/home", "/opt", "/usr", "/var", "[SWAP]"}
 
-LSBLK_COLUMNS = "NAME,TYPE,SIZE,MOUNTPOINT,TRAN,FSTYPE,LABEL,SERIAL,VENDOR,MODEL"
+LSBLK_COLUMNS = "NAME,TYPE,SIZE,MOUNTPOINT,TRAN,FSTYPE,LABEL,SERIAL,VENDOR,MODEL,PARTTYPE"
+
+# Partition « étendue » (table MBR) : simple contenant, ses partitions logiques sont
+# listées à part par lsblk
+EXTENDED_PARTTYPES = {"0x5", "0xf", "0x85"}
+
+# Formats lisibles seulement avec un mot de passe (nom donné par blkid -> affichage)
+ENCRYPTED_FSTYPES = {"BitLocker": "BitLocker", "crypto_LUKS": "LUKS"}
+
+# Une partition sans système de fichiers n'est ignorée que si elle est entièrement à
+# zéro (ex. partition réservée créée par Windows). Au-delà de cette taille, on ne la
+# relit pas : elle est signalée illisible.
+BLANK_CHECK_MAX = 256 * 1024 * 1024
 
 STYLE = f"""
 QMainWindow, QWidget {{
@@ -292,10 +308,11 @@ def mountpoints(node):
 
 
 def list_block_devices():
-    """Périphériques USB analysables, via `lsblk -J`. Les disques internes ne sont
-    jamais renvoyés : l'interface ne doit ni les proposer, ni les démonter.
-    Renvoie une liste de dicts : partitions, et disques sans table de
-    partitions portant directement un système de fichiers (clé « superfloppy »)."""
+    """Clés USB analysables, via `lsblk -J`. Les disques internes ne sont jamais
+    renvoyés : l'interface ne doit ni les proposer, ni les démonter.
+    Renvoie un dict par clé, avec la liste de ses partitions (« partitions ») : un scan
+    les analyse toutes. « name » est la partition s'il n'y en a qu'une, sinon le disque.
+    Une clé sans table de partitions (« superfloppy ») est sa propre partition."""
     # errors : une étiquette de volume accentuée n'est pas toujours en UTF-8
     out = subprocess.check_output(
         ["lsblk", "-J", "-p", "-o", LSBLK_COLUMNS], text=True, encoding="utf-8",
@@ -317,23 +334,39 @@ def list_block_devices():
             "model": clean(disk.get("model")),
             "disk": clean(disk.get("name")),
         }
-        parts = [c for c in disk.get("children") or [] if c.get("type") == "part"]
-        if parts:
-            members = parts
-        elif clean(disk.get("fstype")):
+        members = [c for c in disk.get("children") or [] if c.get("type") == "part"
+                   and clean(c.get("parttype")) not in EXTENDED_PARTTYPES]
+        # Un système de fichiers peut aussi occuper le disque entier, avec ou sans
+        # table de partitions (ex. image ISO copiée sur la clé)
+        if clean(disk.get("fstype")):
+            members.insert(0, disk)
+        if not members:
+            if clean(disk.get("size")) in ("", "0B"):
+                continue  # lecteur de cartes vide
+            # Ni partition ni format reconnu (clé entièrement chiffrée, non formatée) :
+            # proposée quand même, le scan indiquera qu'elle est illisible
             members = [disk]
-        else:
-            members = []
-        member_names = [clean(m.get("name")) for m in members]
-        for m in members:
-            devices.append(dict(disk_info,
-                                name=clean(m.get("name")),
-                                size=clean(m.get("size")),
-                                fstype=clean(m.get("fstype")),
-                                label=clean(m.get("label")),
-                                mountpoint=clean(m.get("mountpoint")),
-                                disk_partitions=member_names))
+        partitions = [{k: clean(m.get(k)) for k in ("name", "size", "fstype", "label", "mountpoint")}
+                      for m in members]
+
+        def summary(key, separator=", "):
+            return separator.join(dict.fromkeys(p[key] for p in partitions if p[key]))
+        whole = partitions[0] if len(partitions) == 1 else {
+            "name": disk_info["disk"], "size": clean(disk.get("size")), "fstype": summary("fstype", " + "),
+            "label": summary("label"), "mountpoint": summary("mountpoint")}
+        devices.append({**disk_info, **whole, "partitions": partitions,
+                        "disk_size": clean(disk.get("size")),
+                        "disk_partitions": [p["name"] for p in partitions]})
     return devices
+
+
+def partition_dir(partition, disk):
+    """Dossier de mount/ où monter une partition d'une clé qui en a plusieurs. Il
+    commence le chemin des fichiers dans le rapport : numéro, puis nom de volume."""
+    number = re.search(r"\d+$", partition["name"])
+    name = f"partition{number.group()}" if partition["name"] != disk and number else "disque_entier"
+    label = re.sub(r"[^\w.-]", "_", partition["label"])[:40]
+    return f"{name}_{label}" if label else name
 
 
 class ScanWorker(QThread):
@@ -351,7 +384,7 @@ class ScanWorker(QThread):
         self._cancelled = False
         self._exported = False
         self._lock = threading.Lock()
-        self._device_id = None   # numéro du périphérique, connu une fois la clé montée
+        self._device_ids = {}    # {partition montée: numéro du périphérique}
         self._errors = []        # sortie d'erreur du dernier run_cmd avec stdout_path
 
     def emit_log(self, msg, level="info"):
@@ -527,12 +560,15 @@ class ScanWorker(QThread):
         # Le nom choisi (ex. /dev/sdb1) désigne-t-il toujours la même clé ? Après un
         # débranchement, il peut être repris par un autre disque. Les informations
         # inconnues au moment du choix (udev pas encore passé) sont complétées.
-        current = next((d for d in list_block_devices() if d["name"] == self.device), None)
+        # Comparaison sur le disque : ses partitions apparaissent parfois une à une.
+        current = next((d for d in list_block_devices() if d["disk"] == self.device_info["disk"]), None)
         same_key = current is not None and all(
             not self.device_info.get(k) or current[k] == self.device_info[k]
-            for k in ("serial", "vendor", "model", "size"))
+            for k in ("serial", "vendor", "model", "disk_size"))
         if same_key:
             self.device_info = current
+            self.device = current["name"]
+        partitions = self.device_info["partitions"]
 
         # Informations de traçabilité reprises dans le rapport
         now = datetime.now()
@@ -561,91 +597,163 @@ class ScanWorker(QThread):
         self._unmount()
 
         # Démontage automount existant (un périphérique peut avoir plusieurs points de montage)
-        for existing in self._device_mountpoints():
-            self.emit_log(f"[~] Démontage automount : {existing}")
-            subprocess.run(["umount", existing], timeout=SYSTEM_CMD_TIMEOUT)
-        if self._device_mountpoints():
-            raise StepError("La clé est utilisée par un autre programme : fermez-le, puis relancez le scan.")
+        for partition in partitions:
+            for existing in self._mountpoints_of(partition["name"]):
+                self.emit_log(f"[~] Démontage automount : {existing}")
+                subprocess.run(["umount", existing], timeout=SYSTEM_CMD_TIMEOUT)
+            if self._mountpoints_of(partition["name"]):
+                raise StepError("La clé est utilisée par un autre programme : fermez-le, puis relancez le scan.")
 
-        protected = self._write_protect()
+        protected = []  # partitions dont l'état d'origine (écriture permise) est à remettre
         try:
-            self._mount()
+            for partition in partitions:
+                if self._write_protect(partition["name"]):
+                    protected.append(partition["name"])
+            self._mount_all(partitions)
             self._run_pipeline()
         finally:
             # Démontage garanti, puis état d'origine de la clé
             if self._is_mounted():
                 self.emit_log("[+] Démontage")
                 self._unmount()
-            if protected:
-                subprocess.run(["blockdev", "--setrw", self.device],
+            for name in protected:
+                subprocess.run(["blockdev", "--setrw", name],
                                stderr=subprocess.DEVNULL, timeout=SYSTEM_CMD_TIMEOUT)
 
     def _check_still_plugged(self):
         """Une clé retirée laisse des fichiers illisibles, que les étapes sautent :
         le scan échoue alors au lieu de donner un verdict."""
-        if self._device_id is None:
-            return
-        try:
-            unplugged = os.stat(self.device).st_rdev != self._device_id
-        except OSError:
-            unplugged = True
-        if unplugged:
-            raise StepError("La clé a été retirée pendant l'analyse.")
+        for name, device_id in self._device_ids.items():
+            try:
+                unplugged = os.stat(name).st_rdev != device_id
+            except OSError:
+                unplugged = True
+            if unplugged:
+                raise StepError("La clé a été retirée pendant l'analyse.")
 
-    def _device_mountpoints(self):
+    @staticmethod
+    def _mountpoints_of(name):
         out = subprocess.run(
-            ["findmnt", "-n", "-o", "TARGET", "--source", self.device],
+            ["findmnt", "-n", "-o", "TARGET", "--source", name],
             capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
             timeout=SYSTEM_CMD_TIMEOUT
         ).stdout
         return [line.strip() for line in out.splitlines() if line.strip()]
 
-    def _write_protect(self):
-        """Interdit toute écriture sur la clé au niveau du noyau. `mount -o ro` ne
+    @staticmethod
+    def _write_protect(name):
+        """Interdit toute écriture sur la partition au niveau du noyau. `mount -o ro` ne
         suffit pas : il rejoue le journal d'une clé mal éjectée, donc la modifie.
         Renvoie True si l'état d'origine (écriture permise) est à remettre."""
         def read_only():
-            return subprocess.run(["blockdev", "--getro", self.device], capture_output=True,
+            return subprocess.run(["blockdev", "--getro", name], capture_output=True,
                                   text=True, timeout=SYSTEM_CMD_TIMEOUT).stdout.strip() == "1"
         if read_only():
             return False
-        subprocess.run(["blockdev", "--setro", self.device], timeout=SYSTEM_CMD_TIMEOUT)
+        subprocess.run(["blockdev", "--setro", name], timeout=SYSTEM_CMD_TIMEOUT)
         if not read_only():
             raise StepError("Impossible de protéger la clé en écriture.")
         return True
 
-    def _mount(self):
+    def _mount_all(self, partitions):
+        """Monte la partition dans MOUNT ou, s'il y en a plusieurs, chacune dans un
+        sous-dossier : le reste du pipeline les voit comme une seule arborescence. Une
+        partition illisible est ajoutée à l'inventaire, suspecte, par list_files.py."""
+        several = len(partitions) > 1
+        if several:
+            self.emit_log(f"[+] {len(partitions)} partitions sur la clé : toutes sont analysées")
+            # Sous-dossiers en mémoire : rien ne reste dans MOUNT après le démontage
+            subprocess.run(["mount", "-t", "tmpfs", "-o", "size=1M,mode=700,nosuid,nodev,noexec",
+                            "station-blanche", MOUNT], check=True, timeout=SYSTEM_CMD_TIMEOUT)
+        unreadable = []
+        for partition in partitions:
+            self._check_cancel()
+            name = partition["name"]
+            folder = partition_dir(partition, self.device_info["disk"]) if several else ""
+            target = os.path.join(MOUNT, folder) if several else MOUNT
+            os.makedirs(target, exist_ok=True)
+            if self._mount(name, target, folder):
+                continue
+            if several:
+                os.rmdir(target)
+            if several and self._is_blank(name):
+                self.emit_log(f"[~] {name} : partition vide, ignorée")
+                continue
+            fstype = self._fstype(name)
+            if fstype in ENCRYPTED_FSTYPES:
+                reason = f"chiffrée avec {ENCRYPTED_FSTYPES[fstype]}"
+            else:
+                reason = f"système de fichiers {fstype} illisible" if fstype else "format non reconnu"
+            unreadable.append({"name": name, "reason": reason})
+        self._check_still_plugged()
+        if not self._device_ids:
+            details = " ; ".join(f"{u['name']} {u['reason']}" for u in unreadable) or "partitions vides"
+            raise StepError(f"Aucune partition lisible, la clé n'a pas été analysée : {details}.")
+        if unreadable:
+            self.scan_info["unreadable_partitions"] = unreadable
+            for u in unreadable:
+                self.warn_operator(f"Partition {u['name']} non analysée : {u['reason']}. "
+                                   "Son contenu est inconnu, la clé ne peut pas être déclarée propre.")
+
+    @staticmethod
+    def _fstype(name):
+        return subprocess.run(["blkid", "-p", "-s", "TYPE", "-o", "value", name], capture_output=True,
+                              text=True, errors="replace", timeout=SYSTEM_CMD_TIMEOUT).stdout.strip()
+
+    @staticmethod
+    def _is_blank(name):
+        """Vrai si la partition ne contient que des zéros (petites partitions seulement)."""
+        try:
+            with open(name, "rb") as f:
+                size = f.seek(0, os.SEEK_END)
+                f.seek(0)
+                return size <= BLANK_CHECK_MAX and not any(
+                    chunk.strip(b"\0") for chunk in iter(lambda: f.read(1024 * 1024), b""))
+        except OSError:
+            return False
+
+    def _mount(self, name, target, folder):
+        """Monte une partition en lecture seule. Renvoie False si elle est illisible."""
         def mount(options):
-            return subprocess.run(["mount", "-o", options, self.device, MOUNT],
+            return subprocess.run(["mount", "-o", options, name, target],
                                   capture_output=True, text=True, errors="replace",
                                   timeout=SYSTEM_CMD_TIMEOUT)
 
-        self.emit_log(f"[+] Montage de {self.device} en lecture seule")
-        self._device_id = os.stat(self.device).st_rdev
-        result = mount(MOUNT_OPTIONS)
-        if result.returncode == 0:
-            return
-        # Clé protégée en écriture et journal à rejouer : le noyau refuse le montage
-        fstype = subprocess.run(["blkid", "-p", "-s", "TYPE", "-o", "value", self.device],
-                                capture_output=True, text=True, timeout=SYSTEM_CMD_TIMEOUT).stdout.strip()
+        self.emit_log(f"[+] Montage de {name} en lecture seule{f' ({folder})' if folder else ''}")
+        try:
+            device_id = os.stat(name).st_rdev
+        except OSError:
+            raise StepError("La clé a été retirée pendant l'analyse.")
+        fstype = self._fstype(name)
+        base_options = MOUNT_OPTIONS
+        if folder and name == self.device_info["disk"]:
+            # Le noyau refuse de monter à la fois un disque et l'une de ses partitions
+            base_options += ",loop"
+        result = mount(f"{base_options},{FS_OPTIONS[fstype]}" if fstype in FS_OPTIONS else base_options)
         no_journal = NO_JOURNAL_OPTIONS.get(fstype)
-        if no_journal and mount(f"{MOUNT_OPTIONS},{no_journal}").returncode == 0:
+        if result.returncode == 0:
+            self._device_ids[name] = device_id
+            return True
+        # Clé protégée en écriture et journal à rejouer : le noyau refuse le montage
+        if no_journal and mount(f"{base_options},{no_journal}").returncode == 0:
+            self._device_ids[name] = device_id
             # Les derniers fichiers écrits ne sont peut-être que dans le journal, donc
             # invisibles ici : list_files.py ajoute une entrée qui rend la clé suspecte.
-            self.scan_info["unread_journal"] = True
+            self.scan_info.setdefault("unread_journal", []).append(folder)
             self.warn_operator(
-                "Clé mal éjectée : des fichiers récents peuvent manquer à l'analyse. La rebrancher "
-                "sur son poste d'origine, l'éjecter proprement, puis relancer un scan.")
-            return
+                f"Clé mal éjectée{f' ({folder})' if folder else ''} : des fichiers récents peuvent "
+                "manquer à l'analyse. La rebrancher sur son poste d'origine, l'éjecter proprement, "
+                "puis relancer un scan.")
+            return True
         self.emit_log(result.stderr.strip(), "warn")
-        raise StepError("Échec du montage — vérifiez le périphérique.")
+        return False
 
     def _unmount(self):
-        """Libère MOUNT, même occupé ou monté plusieurs fois."""
+        """Libère MOUNT et ses sous-dossiers, même occupés ou montés plusieurs fois."""
         while self._is_mounted():
-            if subprocess.run(["umount", MOUNT], timeout=SYSTEM_CMD_TIMEOUT).returncode != 0:
+            if subprocess.run(["umount", "-R", MOUNT], timeout=SYSTEM_CMD_TIMEOUT).returncode != 0:
                 self.emit_log("[!] Démontage refusé, démontage différé (umount -l)", "warn")
-                if subprocess.run(["umount", "-l", MOUNT], timeout=SYSTEM_CMD_TIMEOUT).returncode != 0:
+                if subprocess.run(["umount", "-R", "-l", MOUNT], timeout=SYSTEM_CMD_TIMEOUT).returncode != 0:
                     return
 
     @staticmethod
@@ -1007,6 +1115,8 @@ class StationBlanche(QMainWindow):
                 label = f"{dev['name']}  [{dev['size'] or '?'}]"
                 if dev["label"]:
                     label += f"  « {dev['label']} »"
+                if len(dev["partitions"]) > 1:
+                    label += f"  {len(dev['partitions'])} partitions"
                 if dev["mountpoint"]:
                     label += f"  monté sur {dev['mountpoint']}"
                 self.combo.addItem(label, dev["name"])
@@ -1051,13 +1161,6 @@ class StationBlanche(QMainWindow):
             return
 
         self.log_view.clear()
-        partitions = dev_info.get("disk_partitions", [])
-        if len(partitions) > 1:
-            msg = (f"La clé contient {len(partitions)} partitions ({', '.join(partitions)}). "
-                   f"Seule {device} va être analysée : lancez un scan pour chacune.")
-            self._log(f"[!] {msg}", "warn")
-            QMessageBox.warning(self, "Station Blanche — plusieurs partitions", msg)
-
         self._set_running(True)
         self.progress.setValue(0)
         self.progress_status.setText("0 %")
@@ -1147,6 +1250,9 @@ class StationBlanche(QMainWindow):
             else:
                 verdict = "✓ PROPRE"
                 verdict_style = f"font-size:15px; font-weight:bold; color:{STATUS_GREEN}; padding:6px;"
+            unreadable = len(load_json("scan_info.json", {}).get("unreadable_partitions", []))
+            if unreadable:
+                verdict += f" — {unreadable} partition(s) non analysée(s)"
         except Exception as e:
             self._log(f"[!] Impossible de lire le verdict (correlation.json) : {e}", "warn")
 

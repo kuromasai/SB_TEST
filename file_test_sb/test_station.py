@@ -129,7 +129,7 @@ class Banc(unittest.TestCase):
         commande("mount", *options, source, dossier)
         self.montages.append(dossier)
 
-    def image(self, mkfs="mkfs.ext4 -q", taille="64M", fichiers=None, mal_ejectee=False):
+    def image(self, mkfs="mkfs.ext4 -q", taille="64M", fichiers=None, mal_ejectee=False, options_montage=()):
         """Image d'une clé contenant `fichiers`. `mal_ejectee` : copie prise pendant
         que la clé est montée, donc avec un journal à rejouer."""
         image = f"{TMP}/cle_{len(self.loops)}.img"
@@ -139,7 +139,7 @@ class Banc(unittest.TestCase):
         commande("truncate", "-s", taille, image)
         subprocess.run([*mkfs.split(), image], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         source = self.loop(image)
-        self.monter(source, f"{TMP}/prep")
+        self.monter(source, f"{TMP}/prep", *options_montage)
         for nom, contenu in (fichiers or {}).items():
             ecrire(f"{TMP}/prep/{nom}", contenu)
         if mal_ejectee:
@@ -209,7 +209,7 @@ class Point05DisquesInternes(Banc):
             {"name": "/dev/sdc1", "type": "part", "size": "1G", "mountpoint": "/boot", "fstype": "ext4"},
             {"name": "/dev/sdc2", "type": "part", "size": "9G", "mountpoint": None, "fstype": "ext4"}]),
     ]
-    CLE = disque("/dev/sdb", "usb", "CLE1", children=[
+    CLE = disque("/dev/sdb", "usb", "CLE1", fstype=None, label=None, children=[
         {"name": "/dev/sdb1", "type": "part", "size": "8G", "mountpoint": "/media/x", "fstype": "vfat"}])
 
     def test_seules_les_cles_usb_sont_proposees(self):

@@ -28,7 +28,9 @@ sur la station.
 
 | Fichier | Verdict | Détecté par |
 |---|---|---|
-| `propre/*` (8 fichiers, dont un sous-dossier) | PROPRE | — |
+| `propre/*` (sauf les deux lignes suivantes) | PROPRE | — |
+| `propre/programme.exe` | PROPRE | `EXECUTABLE (info)` — exécutable ordinaire |
+| `propre/pdf_page_ouverture.pdf` | PROPRE | `PDF_AUTO_ACTION (info)` — `/OpenAction` qui choisit seulement la page affichée |
 | `infecte/eicar.com` | INFECTÉ | ClamAV + YARA |
 | `infecte/eicar_dans_zip.zip` | INFECTÉ | ClamAV (décompresse le zip) |
 | `infecte/dossier/tres/profond/eicar.txt` | INFECTÉ | ClamAV + YARA — **vérifie le scan récursif de YARA-X** |
@@ -42,7 +44,14 @@ sur la station.
 | `suspect/macro_autoexec.doc` | **PROPRE** | `MACRO_AUTOEXEC (info)` — macro lancée à l'ouverture sans action dangereuse, courante dans les fichiers métier |
 | `suspect/macro_suspecte.doc` | SUSPECT | `MACRO_AUTOEXEC`, `MACRO_SUSPICIOUS` |
 | `suspect/rtf_equation.rtf` | SUSPECT | `RTF_OBJET_EMBARQUE`, `RTF_EQUATION_EDITOR` |
+| `suspect/pdf_action_page.pdf` | SUSPECT | `PDF_ADDITIONAL_ACTIONS` |
 | `suspect/facture.pdf` | SUSPECT | `EXECUTABLE_DEGUISE:application/x-dosexec` |
+| `suspect/facture.pdf.exe` | SUSPECT | `DOUBLE_EXTENSION` |
+| `suspect/releve<U+202E>fdp.exe` | SUSPECT | `NOM_INVERSE` — le rapport doit afficher `releve\u202efdp.exe`, pas `releveexe.pdf` |
+| `suspect/raccourci.lnk` | SUSPECT | `RACCOURCI_WINDOWS` |
+| `suspect/autorun.inf` | SUSPECT | `AUTORUN_INF` |
+| `suspect/script.*` (js, vbs, hta, ps1, bat, cmd, wsf) | SUSPECT | `SCRIPT:*` |
+| `suspect/image_disque.*` (iso, img, vhd, vhdx) | SUSPECT | `IMAGE_DISQUE:*` |
 | `propre/gros_fichier.bin` (option, 150 Mo) | PROPRE | — |
 | `suspect/tres_gros_fichier.bin` (option, 501 Mo) | SUSPECT | `Heuristics.Limits.Exceeded` (ClamAV, limite de 500 Mo) |
 | `suspect/lien_vers_etc_passwd` (ext4) | SUSPECT | `FICHIER_SPECIAL:LIEN_SYMBOLIQUE` — jamais suivi ni copié |
@@ -71,6 +80,13 @@ il faut être root, avec ClamAV, YARA-X et PyQt5. Il ne touche ni à la station 
 
 `SB_SOURCE=<dossier d'une ancienne version>` lance les mêmes tests sur un autre code, pour
 vérifier qu'un test échoue bien sans la correction.
+
+## Test automatique de la détection
+
+`sudo python3 file_test_sb/test_detection.py` vérifie ce qui est signalé et ce qui ne doit pas
+l'être : noms trompeurs, scripts, images disque, PDF (données compressées, JavaScript caché), clés à
+plusieurs partitions (chiffrées BitLocker ou LUKS, vides, logiques, mal éjectées). Mêmes besoins que
+`test_station.py`, plus le paquet `fdisk`. `SB_SOURCE` fonctionne aussi.
 
 ## Test automatique de l'envoi au dashboard
 

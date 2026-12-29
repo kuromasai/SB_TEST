@@ -40,7 +40,7 @@ def write(base, rel, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as f:
         f.write(data if isinstance(data, bytes) else data.encode("utf-8"))
-    print(f"  [+] {rel}")
+    print(f"  [+] {rel}".replace("\u202e", "<U+202E>"))
 
 
 def zip_bytes(entries):
@@ -125,6 +125,17 @@ def pdf_bytes(catalog_extra=b"", extra_objects=()):
     return bytes(out)
 
 
+def pdf_compressed_bytes():
+    """PDF dont les données compressées contiennent « /JS » et « /AA » par hasard, comme
+    cela arrive dans les gros PDF (documents numérisés)."""
+    rng = random.Random(1)
+    noise = [bytes(rng.randrange(256) for _ in range(3000)) for _ in range(3)]
+    data = zlib.compress(noise[0] + b"/JS " + noise[1] + b"/AA<" + noise[2])
+    assert b"/JS " in data and b"/AA<" in data
+    return pdf_bytes(extra_objects=[
+        b"<< /Filter /FlateDecode /Length %d >>\nstream\n" % len(data) + data + b"\nendstream"])
+
+
 def png_bytes():
     """Image PNG 1x1 blanche."""
     def chunk(kind, data):
@@ -197,6 +208,9 @@ def generate(base, with_eicar, big_file):
     write(base, "propre/lettre.rtf", "{\\rtf1\\ansi Lettre de test, sans objet embarque.}")
     write(base, "propre/archive_propre.zip", zip_bytes([("note.txt", "Contenu propre.\n")]))
     write(base, "propre/sous-dossier/profond/notes.txt", "Fichier propre dans un sous-dossier.\n")
+    write(base, "propre/programme.exe", mz_bytes())   # exécutable ordinaire : informatif
+    write(base, "propre/pdf_page_ouverture.pdf", pdf_bytes(b"/OpenAction [3 0 R /XYZ null null 0]"))
+    write(base, "propre/pdf_donnees_compressees.pdf", pdf_compressed_bytes())
 
     if with_eicar:
         print("[+] Fichiers INFECTÉS (EICAR)")
@@ -244,6 +258,18 @@ def generate(base, with_eicar, big_file):
           '    Shell "cmd /c echo test station blanche"\r\nEnd Sub\r\n')
     write(base, "suspect/rtf_equation.rtf", rtf_equation_bytes())
     write(base, "suspect/facture.pdf", mz_bytes())   # exécutable déguisé en PDF
+    # Action déclenchée par une page ou un champ, sans JavaScript ni /Launch
+    write(base, "suspect/pdf_action_page.pdf", pdf_bytes(b"/AA << /WC 4 0 R >>", [b"<< /S /Named /N /Print >>"]))
+
+    # Noms trompeurs et types de fichiers qu'un double-clic lance
+    write(base, "suspect/facture.pdf.exe", mz_bytes())
+    write(base, "suspect/releve\u202efdp.exe", mz_bytes())   # s'affiche « releveexe.pdf »
+    write(base, "suspect/raccourci.lnk", b"L\0\0\0\x01\x14\x02\0\0\0\0\0\xc0\0\0\0\0\0\0F" + b"\0" * 56)
+    write(base, "suspect/autorun.inf", "[autorun]\r\nlabel=Test station blanche\r\n")
+    for ext in ("js", "vbs", "hta", "ps1", "bat", "cmd", "wsf"):
+        write(base, f"suspect/script.{ext}", "Script de test inoffensif, sans instruction.\r\n")
+    for ext in ("iso", "img", "vhd", "vhdx"):
+        write(base, f"suspect/image_disque.{ext}", b"Fausse image disque." + b"\0" * 2048)
 
     if big_file:
         for rel, size in (("propre/gros_fichier.bin", 150), ("suspect/tres_gros_fichier.bin", 501)):

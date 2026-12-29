@@ -9,13 +9,17 @@ scan_docs.py — Analyse spécialisée des documents et des types trompeurs.
 - RTF : oletools.rtfobj (objets OLE embarqués, éditeur d'équations
   CVE-2017-11882). Un .doc qui est en réalité un RTF passe par cette branche.
 - PDF : recherche de mots-clés à la PDFiD, en décodant les noms obfusqués
-  (/J#61vaScript) et en lisant le fichier par blocs.
-- Tout fichier : exécutable déguisé (MIME exécutable, extension qui ne l'est pas).
+  (/J#61vaScript) et en lisant le fichier par blocs. Les données compressées sont
+  ignorées : « /JS » ou « /AA » y apparaissent par hasard.
+- Tout fichier : nom trompeur (double extension, texte inversé), raccourci,
+  autorun.inf, script, image disque, exécutable déguisé (MIME exécutable, extension
+  qui ne l'est pas). Un exécutable ordinaire a un flag informatif.
 
 Produit logs/docs.json au format { "chemin/relatif": ["FLAG1", "FLAG2"] }.
 """
 import os
 import re
+from collections import deque
 
 import magic
 
@@ -68,21 +72,51 @@ EXECUTABLE_EXTS = {
     ".msi", ".mui", ".so", ".bin", ".elf", ".run", ".appimage", ".out", ".o", ".ko",
 }
 
+# Fichiers qu'un double-clic lance ou monte, sans raison d'être sur une clé du CHU
+SCRIPT_EXTS = {".js", ".vbs", ".hta", ".ps1", ".bat", ".cmd", ".wsf"}
+DISK_IMAGE_EXTS = {".iso", ".img", ".vhd", ".vhdx"}
+# Double extension : « facture.pdf.exe » s'affiche « facture.pdf » sous Windows.
+# Extension réelle (lancée par un double-clic)…
+LAUNCHED_EXTS = SCRIPT_EXTS | {
+    ".exe", ".com", ".scr", ".pif", ".cpl", ".msi", ".jar", ".jse", ".vbe", ".wsh", ".lnk",
+}
+# … cachée derrière celle d'un document, d'une image, d'une vidéo ou d'une archive
+DECOY_EXTS = OFFICE_EXTS | {
+    ".pdf", ".rtf", ".odt", ".ods", ".odp", ".txt", ".csv", ".xml", ".htm", ".html", ".eml", ".msg",
+    ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".svg", ".heic", ".dcm",
+    ".mp3", ".wav", ".mp4", ".avi", ".mov", ".mkv", ".wmv", ".zip", ".rar", ".7z",
+}
+# Remplissage ajouté pour repousser la vraie extension hors de l'écran
+PADDING_RE = re.compile(r"[\s_.-]+$")
+RIGHT_TO_LEFT_OVERRIDE = "\u202e"
+
 # Mots-clés PDF (noms décodés) -> flag
 PDF_KEYWORDS = {
     "/JS": "PDF_JAVASCRIPT",
     "/JavaScript": "PDF_JAVASCRIPT",
-    "/AA": "PDF_AUTO_ACTION",
+    "/AA": "PDF_ADDITIONAL_ACTIONS",
     "/OpenAction": "PDF_AUTO_ACTION",
     "/EmbeddedFile": "PDF_EMBEDDED_FILE",
     "/Launch": "PDF_LAUNCH_ACTION",
     "/RichMedia": "PDF_RICH_MEDIA",
 }
-# Un nom PDF : « / » suivi de caractères réguliers (tout sauf blancs et délimiteurs)
-PDF_NAME_RE = re.compile(rb"/[^\s()<>\[\]{}/%]*")
+# Actions vers l'extérieur : liens ordinaires entre documents, sauf à l'ouverture
+PDF_REMOTE_ACTIONS = {b"/GoToR", b"/GoToE", b"/SubmitForm", b"/ImportData"}
+PDF_WANTED = {keyword.encode() for keyword in PDF_KEYWORDS} | PDF_REMOTE_ACTIONS
+# Un nom PDF : « / » suivi de tout sauf blancs et délimiteurs. Il est lu sans avancer
+# (?=) : dans des données, un « / » dû au hasard avalerait sinon le nom suivant.
+PDF_NAME_RE = re.compile(rb"/(?=([^\s\0()<>\[\]{}/%]*))")
+PDF_STREAM_RE = re.compile(rb"stream(?=([ \t]*\r?\n)?)")
+PDF_BLANKS = b" \t\n\f\r\v\0"
 PDF_HEX_ESCAPE_RE = re.compile(rb"#([0-9A-Fa-f]{2})")
 PDF_CHUNK = 1024 * 1024
 PDF_MAX_NAME = 4096
+# Dans les données d'un objet, un nom ne compte que s'il est entouré de texte :
+# des données compressées ne donnent pas PDF_CONTEXT caractères lisibles de suite.
+PDF_CONTEXT = 12
+PDF_BINARY_RE = re.compile(rb"[^\t\n\f\r -~]")
+# Absents de l'encodage ASCII85, le seul dont les données compressées sont du texte
+PDF_NOT_ASCII85_RE = re.compile(rb"[ v-y{|}]")
 
 
 def scan_office(abs_path):
@@ -131,27 +165,69 @@ def scan_rtf(abs_path):
     return flags
 
 
+def starts_object(before):
+    """Vrai si `before`, le texte qui précède « obj », finit par « 12 0 »."""
+    a = before.rstrip(PDF_BLANKS)
+    b = a.rstrip(b"0123456789")
+    c = b.rstrip(PDF_BLANKS)
+    return before != a != b != c and c[-1:].isdigit()
+
+
+def pdf_data_limits(buf, start, end):
+    """[(position, True si des données d'objet commencent, False si elles finissent)],
+    pour les mots-clés commençant entre `start` et `end` (ils peuvent finir après)."""
+    limits = []
+    for m in PDF_STREAM_RE.finditer(buf, start):
+        if m.start() >= end:
+            break
+        if buf[max(0, m.start() - 3):m.start()] == b"end":
+            limits.append((m.start(), False))
+        elif m.group(1) and not buf[max(0, m.start() - 1):m.start()].isalpha():
+            limits.append((m.start(), True))
+    pos = buf.find(b"obj", start, end + 2)
+    while pos != -1:
+        # Fin de l'objet, ou nouvel objet : un lecteur PDF peut lire un objet même s'il est
+        # placé au milieu de données
+        if buf[max(0, pos - 3):pos] == b"end" or starts_object(buf[max(0, pos - PDF_MAX_NAME):pos]):
+            limits.append((pos, False))
+        pos = buf.find(b"obj", pos + 3, end + 2)
+    return sorted(limits)
+
+
 def pdf_names(abs_path):
-    """Ensemble des noms PDF (après décodage #xx) lus par blocs de 1 Mo.
-    Un nom coupé en fin de bloc est reporté sur le bloc suivant."""
+    """Noms de PDF_WANTED présents dans le fichier (après décodage #xx), sans ceux que
+    forment par hasard les données compressées. Lecture par blocs de 1 Mo ; les derniers
+    octets d'un bloc sont examinés avec le suivant, pour ne rien couper."""
     names = set()
-    tail = b""
+    buf, start = b"", 0   # start : premier octet de buf pas encore examiné
+    in_data = False       # entre « stream » et « endstream »
     with open(abs_path, "rb") as f:
         while True:
             chunk = f.read(PDF_CHUNK)
-            eof = not chunk
-            buf = tail + chunk
-            if eof:
-                cut = len(buf)
-            else:
-                cut = buf.rfind(b"/")
-                if cut == -1 or cut < len(buf) - PDF_MAX_NAME:
-                    cut = len(buf)
-            for m in PDF_NAME_RE.finditer(buf, 0, cut):
-                names.add(PDF_HEX_ESCAPE_RE.sub(lambda h: bytes([int(h.group(1), 16)]), m.group()))
-            tail = buf[cut:]
-            if eof:
+            kept = max(0, start - PDF_MAX_NAME)
+            buf, start = buf[kept:] + chunk, start - kept
+            end = max(start, len(buf) - PDF_MAX_NAME) if chunk else len(buf)
+            limits = deque(pdf_data_limits(buf, start, end))
+            for m in PDF_NAME_RE.finditer(buf, start):
+                if m.start() >= end:
+                    break
+                while limits and limits[0][0] < m.start():
+                    in_data = limits.popleft()[1]
+                name = b"/" + m.group(1)
+                if b"#" in name:
+                    name = PDF_HEX_ESCAPE_RE.sub(lambda h: bytes([int(h.group(1), 16)]), name)
+                if name in PDF_WANTED and (not in_data or is_pdf_syntax(
+                        buf[max(0, m.start() - PDF_CONTEXT):m.end(1) + PDF_CONTEXT])):
+                    names.add(name)
+            if limits:
+                in_data = limits[-1][1]
+            start = end
+            if not chunk:
                 return names
+
+
+def is_pdf_syntax(context):
+    return not PDF_BINARY_RE.search(context) and PDF_NOT_ASCII85_RE.search(context) is not None
 
 
 def scan_pdf(abs_path):
@@ -163,13 +239,38 @@ def scan_pdf(abs_path):
     for keyword, flag in PDF_KEYWORDS.items():
         if keyword.encode() in names and flag not in flags:
             flags.append(flag)
+    if "PDF_AUTO_ACTION" in flags and names & PDF_REMOTE_ACTIONS:
+        flags.append("PDF_REMOTE_ACTION")
     return flags
 
 
-def check_disguised_executable(rel_path, mime):
+def check_name(rel_path):
+    """Noms trompeurs et types de fichiers dangereux reconnus à leur extension."""
+    flags = []
+    if RIGHT_TO_LEFT_OVERRIDE in rel_path:
+        flags.append("NOM_INVERSE")
+    # Windows ignore les espaces et les points en fin de nom
+    name = os.path.basename(rel_path).lower().rstrip(" .")
+    stem, ext = os.path.splitext(name)
+    if ext in LAUNCHED_EXTS and os.path.splitext(PADDING_RE.sub("", stem))[1] in DECOY_EXTS:
+        flags.append("DOUBLE_EXTENSION")
+    if name == "autorun.inf":
+        flags.append("AUTORUN_INF")
+    if ext == ".lnk":
+        flags.append("RACCOURCI_WINDOWS")
+    if ext in SCRIPT_EXTS:
+        flags.append(f"SCRIPT:{ext}")
+    if ext in DISK_IMAGE_EXTS:
+        flags.append(f"IMAGE_DISQUE:{ext}")
+    return flags
+
+
+def check_executable(rel_path, mime):
     ext = os.path.splitext(rel_path)[1].lower()
     if mime in EXECUTABLE_MIMES and ext not in EXECUTABLE_EXTS:
         return [f"EXECUTABLE_DEGUISE:{mime}"]
+    if mime in EXECUTABLE_MIMES or ext == ".exe":
+        return ["EXECUTABLE"]
     return []
 
 
@@ -184,10 +285,10 @@ def main():
         try:
             mime = magic.from_file(abs_path, mime=True)
         except Exception:
-            continue
+            mime = ""
         ext = os.path.splitext(rel_path)[1].lower()
 
-        flags = check_disguised_executable(rel_path, mime)
+        flags = check_name(rel_path) + check_executable(rel_path, mime)
         if mime in RTF_MIMES or (ext == ".rtf" and mime.startswith("text/")):
             flags += scan_rtf(abs_path)
         elif mime == PDF_MIME or ext == ".pdf":
