@@ -70,7 +70,8 @@ class Detection(Banc):
 class Point21FichiersTrompeurs(Detection):
     SUSPECTS = {
         "facture.pdf.exe": ["DOUBLE_EXTENSION"],
-        "Photo.JPG.Scr": ["DOUBLE_EXTENSION"],
+        "Photo.JPG.Scr": ["DOUBLE_EXTENSION", "ECRAN_DE_VEILLE"],
+        "Aquarium.scr": ["ECRAN_DE_VEILLE"],
         "facture.pdf" + " " * 60 + ".exe": ["DOUBLE_EXTENSION"],
         "facture.pdf______.exe": ["DOUBLE_EXTENSION"],
         "a/compte rendu.docx.js": ["DOUBLE_EXTENSION", "SCRIPT:.js"],
@@ -79,7 +80,7 @@ class Point21FichiersTrompeurs(Detection):
         f"facture{RLO}cod.txt": ["NOM_INVERSE"],
         "Dossier.lnk": ["RACCOURCI_WINDOWS"],
         "AutoRun.INF": ["AUTORUN_INF"],
-        **{f"s{ext}": [f"SCRIPT:{ext}"] for ext in (".js", ".vbs", ".hta", ".ps1", ".bat", ".cmd", ".wsf")},
+        **{f"s{ext}": [f"SCRIPT:{ext}"] for ext in (".js", ".jse", ".vbs", ".vbe", ".hta", ".ps1", ".bat", ".cmd", ".wsf")},
         "MAJUSCULE.BAT": ["SCRIPT:.bat"],
         **{f"i{ext}": [f"IMAGE_DISQUE:{ext}"] for ext in (".iso", ".img", ".vhd", ".vhdx")},
     }

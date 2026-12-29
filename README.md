@@ -211,7 +211,8 @@ toutes la même forme : `{ "chemin/relatif": ["FLAG", ...] }`. Exemples de flags
 | `NOM_INVERSE` | Caractère U+202E, qui inverse la fin du nom à l'écran ; affiché `\u202e` dans le rapport et le dashboard |
 | `RACCOURCI_WINDOWS` | `.lnk` |
 | `AUTORUN_INF` | `autorun.inf` |
-| `SCRIPT:*` | `.js`, `.vbs`, `.hta`, `.ps1`, `.bat`, `.cmd`, `.wsf` |
+| `ECRAN_DE_VEILLE` | `.scr` (un programme comme un autre) |
+| `SCRIPT:*` | `.js`, `.jse`, `.vbs`, `.vbe`, `.hta`, `.ps1`, `.bat`, `.cmd`, `.wsf` |
 | `IMAGE_DISQUE:*` | `.iso`, `.img`, `.vhd`, `.vhdx` |
 
 **PDF** : JavaScript, `/Launch`, pièce jointe, contenu Flash ou 3D (`/RichMedia`) et actions `/AA`

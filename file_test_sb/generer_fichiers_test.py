@@ -266,7 +266,8 @@ def generate(base, with_eicar, big_file):
     write(base, "suspect/releve\u202efdp.exe", mz_bytes())   # s'affiche « releveexe.pdf »
     write(base, "suspect/raccourci.lnk", b"L\0\0\0\x01\x14\x02\0\0\0\0\0\xc0\0\0\0\0\0\0F" + b"\0" * 56)
     write(base, "suspect/autorun.inf", "[autorun]\r\nlabel=Test station blanche\r\n")
-    for ext in ("js", "vbs", "hta", "ps1", "bat", "cmd", "wsf"):
+    write(base, "suspect/ecran_veille.scr", mz_bytes())
+    for ext in ("js", "jse", "vbs", "vbe", "hta", "ps1", "bat", "cmd", "wsf"):
         write(base, f"suspect/script.{ext}", "Script de test inoffensif, sans instruction.\r\n")
     for ext in ("iso", "img", "vhd", "vhdx"):
         write(base, f"suspect/image_disque.{ext}", b"Fausse image disque." + b"\0" * 2048)

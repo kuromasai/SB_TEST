@@ -73,12 +73,12 @@ EXECUTABLE_EXTS = {
 }
 
 # Fichiers qu'un double-clic lance ou monte, sans raison d'être sur une clé du CHU
-SCRIPT_EXTS = {".js", ".vbs", ".hta", ".ps1", ".bat", ".cmd", ".wsf"}
+SCRIPT_EXTS = {".js", ".jse", ".vbs", ".vbe", ".hta", ".ps1", ".bat", ".cmd", ".wsf"}
 DISK_IMAGE_EXTS = {".iso", ".img", ".vhd", ".vhdx"}
 # Double extension : « facture.pdf.exe » s'affiche « facture.pdf » sous Windows.
 # Extension réelle (lancée par un double-clic)…
 LAUNCHED_EXTS = SCRIPT_EXTS | {
-    ".exe", ".com", ".scr", ".pif", ".cpl", ".msi", ".jar", ".jse", ".vbe", ".wsh", ".lnk",
+    ".exe", ".com", ".scr", ".pif", ".cpl", ".msi", ".jar", ".wsh", ".lnk",
 }
 # … cachée derrière celle d'un document, d'une image, d'une vidéo ou d'une archive
 DECOY_EXTS = OFFICE_EXTS | {
@@ -258,6 +258,8 @@ def check_name(rel_path):
         flags.append("AUTORUN_INF")
     if ext == ".lnk":
         flags.append("RACCOURCI_WINDOWS")
+    if ext == ".scr":
+        flags.append("ECRAN_DE_VEILLE")
     if ext in SCRIPT_EXTS:
         flags.append(f"SCRIPT:{ext}")
     if ext in DISK_IMAGE_EXTS:

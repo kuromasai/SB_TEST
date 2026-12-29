@@ -50,7 +50,8 @@ sur la station.
 | `suspect/releve<U+202E>fdp.exe` | SUSPECT | `NOM_INVERSE` — le rapport doit afficher `releve\u202efdp.exe`, pas `releveexe.pdf` |
 | `suspect/raccourci.lnk` | SUSPECT | `RACCOURCI_WINDOWS` |
 | `suspect/autorun.inf` | SUSPECT | `AUTORUN_INF` |
-| `suspect/script.*` (js, vbs, hta, ps1, bat, cmd, wsf) | SUSPECT | `SCRIPT:*` |
+| `suspect/ecran_veille.scr` | SUSPECT | `ECRAN_DE_VEILLE` |
+| `suspect/script.*` (js, jse, vbs, vbe, hta, ps1, bat, cmd, wsf) | SUSPECT | `SCRIPT:*` |
 | `suspect/image_disque.*` (iso, img, vhd, vhdx) | SUSPECT | `IMAGE_DISQUE:*` |
 | `propre/gros_fichier.bin` (option, 150 Mo) | PROPRE | — |
 | `suspect/tres_gros_fichier.bin` (option, 501 Mo) | SUSPECT | `Heuristics.Limits.Exceeded` (ClamAV, limite de 500 Mo) |
